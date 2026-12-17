@@ -131,7 +131,7 @@ namespace {
 enum {
     MODEL_STATUS = 382,
     MODEL_SCREEN = 386,
-    MODEL_DARK_LINE = 397,
+    MODEL_DARK_LINE = 399,
     EVENT_OPEN_CP = 402, EVENT_MAIN = 406
 };
 #endif /* !CPL_HMI_HOST_TEST */
@@ -2942,7 +2942,7 @@ static void roller_restore() {
  * once. The values are also asked for, every 3 s, until a report has come unasked; then every 30 s, in case the
  * subscription is lost. HmiMain adds the day / night function (C31, at +12812) to its proxy only on some car codings,
  * BMW's map (another process) always listens to it: where HmiMain did not, it is added here by HmiMain's own call.
- * Only with a choice made on the page, only in the build whose code was read (fingerprints), only on the HMI thread.
+ * Only with a choice other than never, only in the build whose code was read (fingerprints), only on the HMI thread.
  * "Always" needs none of the car's signals: it works in every build. */
 static const DarkCode kDarkCode1123B[] = {
     {0x08cc6460UL, 0x3a, 0x983eb645u},    /* the vehicle proxy, 0 if there is none */
@@ -2972,7 +2972,8 @@ struct DarkSignal {
 };
 static DarkSignal g_dark_s[2] = {{DARK_BEAM, 128, "dark mode: dipped beam (0 off, -1 no value yet)", 0, 0, 0, -2, -1, 0, 0, 0, 0},
                                  {DARK_DAY, 124, "dark mode: day / night (1 day, 2 night, -1 no value yet)", 0, 0, 0, -2, -1, 0, 0, 0, 0}};
-static int g_dark_ok = 0, g_dark_why = -1, g_dark = -1, g_dark_mode = DARK_NOT_CHOSEN;
+static int g_dark_ok = 0, g_dark_why = -1, g_dark = -1, g_dark_mode = DARK_NEVER;
+static int g_dark_told = 0;                                /* this session began with a look the phone can change */
 static int g_dark_day_gone = 0;                            /* no day / night from this car: the beam has to do */
 static unsigned long g_dark_vptr = 0;
 static long g_dark_read = 0, g_dark_since = 0;
@@ -2982,8 +2983,9 @@ static void dark_log(int why) {
     if (why == g_dark_why) return;
     g_dark_why = why; clog(t[why]);
 }
-/* The line on the page: what the car says now. */
+/* The line on the page: what the car says now, or that the choice has to wait. */
 static void dark_line() {
+    if (!g_dark_told) { ui(g_app, MODEL_DARK_LINE, g_dark_mode == DARK_NEVER ? "" : CPL_MSG_DARK_NEXT); return; }
     int b = dark_by_beam(g_dark_s[0].last), d = dark_by_day(g_dark_s[1].last);
     char t[96]; unsigned n = put_str(t, 0, CPL_MSG_DARK_BEAM);
     n = put_str(t, n, b < 0 ? CPL_MSG_DARK_UNKNOWN : b ? CPL_MSG_SET_ON : CPL_MSG_SET_OFF);
@@ -3064,11 +3066,12 @@ static void dark_install(void* self) {
         DarkSignal& s = g_dark_s[k];
         s.raw = -2; s.last = -1; s.pushed = s.refused = 0; s.ask = 0; s.told = 0;
     }
-    char t[16]; int f = open(CPL_DARK_TXT, 0), n = f < 0 ? -1 : read(f, t, sizeof t);
+    char t[16]; int f = open(CPL_DARK_TXT, 0), n = f < 0 ? 0 : read(f, t, sizeof t);
     if (f >= 0) close(f);
     g_dark_mode = dark_mode_of(t, n);
-    if (g_dark_mode == DARK_NOT_CHOSEN) { clog("dark mode: not chosen"); return; }
-    clog_val("dark mode: chosen (0 with the lights, 1 at night, 2 always)", g_dark_mode);
+    g_dark_told = g_dark_mode != DARK_NEVER;
+    if (!g_dark_told) { clog("dark mode: never"); return; }
+    clog_val("dark mode: chosen (1 with the lights, 2 at night, 3 always)", g_dark_mode);
     dark_decide();                                         /* always: at once, without the car */
     if (!self || !g_iba_profile || !str_eq(g_iba_profile->name, "B1107-501-1123B (F10 1107)")) { clog("dark mode: the car's signals not read in this HmiMain"); return; }
     unsigned long* vt = (unsigned long*)dlsym(self, "_ZTV11CPxyVehicle");
@@ -3094,17 +3097,19 @@ static void dark_install(void* self) {
 }
 static void dark_restore() {
     static const DarkIn hook[2] = {&dark_in_beam, &dark_in_day};
-    g_dark_ok = 0;
+    g_dark_ok = 0; g_dark_told = 0;
     for (int k = 0; k < 2; ++k) {
         DarkSignal& s = g_dark_s[k];
         if (s.slot && *s.slot == (unsigned long)hook[k]) *s.slot = (unsigned long)s.orig;
         s.slot = 0;
     }
 }
-/* The page was opened or a choice was made. Without a session, and for the very first choice (this session was set up
- * without a dark look): dark_install() reads the choice at the next Connect. */
+/* The page was opened or a choice was made. Without a session, and in one that began with never (the phone was not offered a
+ * dark look): dark_install() reads the choice at the next Connect. */
 static void hmi_on_dark(void*, int mode) {
-    if (g_dark_mode != DARK_NOT_CHOSEN && mode != g_dark_mode) { g_dark_mode = mode; dark_decide(); }
+    int changed = mode != g_dark_mode;
+    g_dark_mode = mode;
+    if (changed && g_dark_told) dark_decide();
     dark_line();
 }
 

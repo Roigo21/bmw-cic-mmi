@@ -9,18 +9,19 @@
 #ifndef CPL_DARK_MODE_H
 #define CPL_DARK_MODE_H
 
-enum { DARK_NOT_CHOSEN = -1, DARK_WITH_LIGHTS = 0, DARK_AT_NIGHT = 1, DARK_ALWAYS = 2, DARK_MODES = 3 };
-/* CPL_DARK_TXT holds one of these words; something else in it: at night. No file (n below 0): not chosen, and CarPlay looks
- * as it does without any of this. */
-static inline const char* dark_word(int mode) { return mode == DARK_WITH_LIGHTS ? "lights\n" : mode == DARK_ALWAYS ? "always\n" : "night\n"; }
+enum { DARK_NEVER = 0, DARK_WITH_LIGHTS = 1, DARK_AT_NIGHT = 2, DARK_ALWAYS = 3, DARK_MODES = 4 };
+/* CPL_DARK_TXT holds one of these words; no file, or something else in it: never, and CarPlay looks as it does without any
+ * of this (the phone is not told of a look at all). */
+static inline const char* dark_word(int mode) {
+    return mode == DARK_WITH_LIGHTS ? "lights\n" : mode == DARK_AT_NIGHT ? "night\n" : mode == DARK_ALWAYS ? "always\n" : "never\n";
+}
 static inline int dark_mode_of(const char* text, int n) {
-    if (n < 0) return DARK_NOT_CHOSEN;
     for (int m = 0; m < DARK_MODES; ++m) {
         const char* w = dark_word(m); int i = 0;
         while (w[i] != '\n' && i < n && text[i] == w[i]) ++i;
         if (w[i] == '\n' && (i == n || text[i] == '\n' || text[i] == '\r' || text[i] == ' ')) return m;
     }
-    return DARK_AT_NIGHT;
+    return DARK_NEVER;
 }
 
 static inline int dark_by_beam(int beam) { return beam == 0 ? 0 : beam == 1 || beam == 2 ? 1 : -1; }
@@ -28,7 +29,7 @@ static inline int dark_by_day(int day) { return day == 1 ? 0 : day == 2 ? 1 : -1
 /* 1 dark, 0 light, -1 not known (the phone keeps what it has). day_gone: the car had its time to say day or night and
  * did not: the beam has to do. */
 static inline int dark_want(int mode, int beam, int day, int day_gone) {
-    if (mode == DARK_NOT_CHOSEN) return -1;
+    if (mode == DARK_NEVER) return 0;
     if (mode == DARK_ALWAYS) return 1;
     if (mode == DARK_WITH_LIGHTS) return dark_by_beam(beam);
     int v = dark_by_day(day);

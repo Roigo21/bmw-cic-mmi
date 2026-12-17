@@ -60,6 +60,7 @@
 #include "cp_mfi.h"
 #include "cpl_messages.h"
 #include "cpl_paths.h"
+#include "../plugin/dark_mode.h"
 #include "dsp_hooks.h"
 #include "file_writer.h"
 #include "input_latency.h"
@@ -1606,8 +1607,17 @@ static void *worker(void *arg)
     ac.width_px = CPL_WIDTH;
     ac.height_px = CPL_HEIGHT;
     ac.max_fps = CPL_FPS;
-    ac.automatic_look = access(CPL_DARK_TXT, F_OK) == 0;
-    LOGI(TAG, "dark mode: %s", ac.automatic_look ? "chosen on the page" : "not chosen");
+    {
+        char word[16];
+        FILE *f = fopen(CPL_DARK_TXT, "r");
+        int n = f ? (int)fread(word, 1, sizeof(word), f) : 0;
+        if (f)
+            fclose(f);
+        ac.automatic_look = dark_mode_of(word, n) != DARK_NEVER;
+        if (!ac.automatic_look)
+            g_night = -1;          /* what an earlier session was told is not for this one */
+        LOGI(TAG, "dark mode: %s", ac.automatic_look ? "on" : "never");
+    }
     {
         FILE *f = fopen(CPL_FPS_TXT, "r");
         int v = 0;

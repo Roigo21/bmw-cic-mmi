@@ -106,8 +106,8 @@ enum {
     ACTION_BACK_MAIN = 303,
     ACTION_CONNECT = 381, ACTION_DISCONNECT = 387, ACTION_LOGS = 304,
     ACTION_AUTO = 389,
-    ACTION_DARK_PAGE = 390, ACTION_DARK_FIRST = 391,   /* 391..393: DARK_WITH_LIGHTS, DARK_AT_NIGHT, DARK_ALWAYS */
-    MODEL_DARK_FIRST = 394, MODEL_DARK_LINE = 397,     /* 394..396: those buttons' texts */
+    ACTION_DARK_PAGE = 390, ACTION_DARK_FIRST = 391,   /* 391..394: the modes of dark_mode.h in order */
+    MODEL_DARK_FIRST = 395, MODEL_DARK_LINE = 399,     /* 395..398: those buttons' texts */
     PAGE_DARK = 30, PAGE_DARK_FIRST = 31, EVENT_DARK = 407,
     MODEL_STATUS = 382,
     MODEL_SCREEN = 386,
@@ -436,7 +436,7 @@ static bool onTuiVideoParcel(void*, const bmw::Parcel& p) {
 
 /* ---------------- "Dark mode" page ---------------- */
 static int sh_dark_mode() {
-    char t[16]; int f = open(CPL_DARK_TXT, 0 /* O_RDONLY */), n = f < 0 ? -1 : read(f, t, sizeof t);
+    char t[16]; int f = open(CPL_DARK_TXT, 0 /* O_RDONLY */), n = f < 0 ? 0 : read(f, t, sizeof t);
     if (f >= 0) close(f);
     return dark_mode_of(t, n);
 }
@@ -450,7 +450,7 @@ static int sh_dark_save(int mode) {
     return ok && rename(CPL_DARK_TXT ".new", CPL_DARK_TXT) == 0;
 }
 static void sh_dark_show(void* app, int mode) {
-    static const char* const kText[DARK_MODES] = {CPL_MSG_DARK_LIGHTS, CPL_MSG_DARK_NIGHT, CPL_MSG_DARK_ALWAYS};
+    static const char* const kText[DARK_MODES] = {CPL_MSG_DARK_NEVER, CPL_MSG_DARK_LIGHTS, CPL_MSG_DARK_NIGHT, CPL_MSG_DARK_ALWAYS};
     for (int m = 0; m < DARK_MODES; ++m) {
         char b[64]; unsigned n = sh_put_str(b, 0, kText[m]);
         if (m == mode) n = sh_put_str(b, n, CPL_MSG_DARK_CHOSEN);
@@ -467,11 +467,12 @@ static bool onDarkPage(void* obj, const bmw::Parcel&) {
 }
 static bool dark_choose(void* obj, int mode) {
     int ok = sh_dark_save(mode);
-    sh_clog_val("dark mode chosen (0 with the lights, 1 at night, 2 always)", mode);
+    sh_clog_val("dark mode chosen (0 never, 1 with the lights, 2 at night, 3 always)", mode);
     if (!ok) sh_clog("dark mode: could not be saved");
     sh_dark_show(obj, ok ? mode : sh_dark_mode());
     return true;
 }
+static bool onDarkNever(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_NEVER); }
 static bool onDarkLights(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_WITH_LIGHTS); }
 static bool onDarkNight(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_AT_NIGHT); }
 static bool onDarkAlways(void* obj, const bmw::Parcel&) { return dark_choose(obj, DARK_ALWAYS); }
@@ -658,6 +659,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     sh_add(app, ACTION_AUTO, &onAuto);
     sh_add(app, ACTION_LOGS, &onLogs);
     sh_add(app, ACTION_DARK_PAGE, &onDarkPage);
+    sh_add(app, ACTION_DARK_FIRST + DARK_NEVER, &onDarkNever);
     sh_add(app, ACTION_DARK_FIRST + DARK_WITH_LIGHTS, &onDarkLights);
     sh_add(app, ACTION_DARK_FIRST + DARK_AT_NIGHT, &onDarkNight);
     sh_add(app, ACTION_DARK_FIRST + DARK_ALWAYS, &onDarkAlways);

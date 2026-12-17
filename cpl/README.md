@@ -94,13 +94,14 @@ If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_h
 
 ## Dark mode
 
-**Apple CarPlay > Dark mode** sets when CarPlay is dark. Until something is chosen there, CarPlay looks as it did before; the first choice applies from the next Connect, later ones at once. The choice is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never touches.
+**Apple CarPlay > Dark mode** sets when CarPlay is dark. A choice applies at once; only in a session that began with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never touches.
 
+- **Never** (default): CarPlay looks as it did without this setting.
 - **With lights on**: while the dipped beam is on, also in daylight when it rains.
 - **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets "With lights on".
 - **Always**.
 
-The first two need the car's signals, read so far in `B1107-501-1123B` only. The line under the choices shows what the car says now.
+"With lights on" and "At night" need the car's signals, read so far in `B1107-501-1123B` only. The line under the choices shows what the car says now.
 
 ## Troubleshooting
 

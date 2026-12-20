@@ -3416,6 +3416,53 @@ static int tui_go_cic_home(const char* why) {
     ((SetActiveApp)fn)(mgr, CIC_APP_MAINMENU);
     return 1;
 }
+/* A hardkey's press as CarPlay's action (not cic_home, not stock); 0: the key is the CIC's after all.
+   Used by the TerminalUI hook and by B0909-500-0920E's iDrive keys (ec_forward). */
+static int tui_act_down(TuiKeySlot& sl, int act, const char* bname) {
+    if (!g_cp_input) return 0;
+    if (act == CPL_ACT_SIRI && !voice_lib()) return 0;
+    if (act == CPL_ACT_CALL || act == CPL_ACT_CALL_ONLY) {
+        int cs = tel_call_state();
+        if (cs == CPL_CALL_ACTIVE) {
+            sl.swallowed = 1;
+            int rc = g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_CALL_END, 1);
+            if (rc == 0) sl.held_btn_p1 = AP_BUTTON_CALL_END + 1;
+            clog_btn_action(bname, "call_end", "down", rc);
+            return 1;
+        }
+        if (cs == CPL_CALL_RINGING) {
+            sl.swallowed = 1;
+            int rc = g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_CALL_ACCEPT, 1);
+            if (rc == 0) sl.held_btn_p1 = AP_BUTTON_CALL_ACCEPT + 1;
+            clog_btn_action(bname, "call_accept", "down", rc);
+            return 1;
+        }
+        if (act == CPL_ACT_CALL_ONLY) return 0;
+        sl.swallowed = 1;
+        int rc = g_cp_input(CICPLAY_IN_REQUEST_UI, CPL_UI_PHONE, 0);
+        clog_btn_action(bname, "phone", "", rc);
+        return 1;
+    }
+    int ui_id = btn_action_ui(act);
+    if (ui_id >= 0) {
+        sl.swallowed = 1;
+        int rc = g_cp_input(CICPLAY_IN_REQUEST_UI, ui_id, 0);
+        clog_btn_action(bname, cpl_action_name(act), "", rc);
+        return 1;
+    }
+    int hid = btn_action_hid(act);
+    if (hid >= 0) {
+        sl.swallowed = 1;
+        int rc = g_cp_input(CICPLAY_IN_BUTTON, hid, 1);
+        if (rc == 0) {
+            sl.held_btn_p1 = hid + 1;
+            if (hid == AP_BUTTON_SIRI) voice_ptt_kick();
+        }
+        clog_btn_action(bname, cpl_action_name(act), "down", rc);
+        return 1;
+    }
+    return 0;
+}
 static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int* steps) {
     unsigned k = key & 0xffffu;
     int btn = cpl_button_from_tui_key(k);
@@ -3448,48 +3495,7 @@ static int tui_key_hook(void* self, unsigned key, int pressed, int is_long, int*
         clog_btn_action(bname, "cic_home", "down (on release)", 0);
         return 1;
     }
-    if (!g_cp_input) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
-    if (act == CPL_ACT_SIRI && !voice_lib()) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
-    if (act == CPL_ACT_CALL || act == CPL_ACT_CALL_ONLY) {
-        int cs = tel_call_state();
-        if (cs == CPL_CALL_ACTIVE) {
-            sl.swallowed = 1;
-            int rc = g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_CALL_END, 1);
-            if (rc == 0) sl.held_btn_p1 = AP_BUTTON_CALL_END + 1;
-            clog_btn_action(bname, "call_end", "down", rc);
-            return 1;
-        }
-        if (cs == CPL_CALL_RINGING) {
-            sl.swallowed = 1;
-            int rc = g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_CALL_ACCEPT, 1);
-            if (rc == 0) sl.held_btn_p1 = AP_BUTTON_CALL_ACCEPT + 1;
-            clog_btn_action(bname, "call_accept", "down", rc);
-            return 1;
-        }
-        if (act == CPL_ACT_CALL_ONLY) return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
-        sl.swallowed = 1;
-        int rc = g_cp_input(CICPLAY_IN_REQUEST_UI, CPL_UI_PHONE, 0);
-        clog_btn_action(bname, "phone", "", rc);
-        return 1;
-    }
-    int ui_id = btn_action_ui(act);
-    if (ui_id >= 0) {
-        sl.swallowed = 1;
-        int rc = g_cp_input(CICPLAY_IN_REQUEST_UI, ui_id, 0);
-        clog_btn_action(bname, cpl_action_name(act), "", rc);
-        return 1;
-    }
-    int hid = btn_action_hid(act);
-    if (hid >= 0) {
-        sl.swallowed = 1;
-        int rc = g_cp_input(CICPLAY_IN_BUTTON, hid, 1);
-        if (rc == 0) {
-            sl.held_btn_p1 = hid + 1;
-            if (hid == AP_BUTTON_SIRI) voice_ptt_kick();
-        }
-        clog_btn_action(bname, cpl_action_name(act), "down", rc);
-        return 1;
-    }
+    if (tui_act_down(sl, act, bname)) return 1;
     return ((TuiKeyFn)g_tk.orig)(self, key, pressed, is_long, steps);
 }
 static void tui_key_install(void* self) {
@@ -4011,7 +4017,10 @@ static int ec_quiet_call(unsigned long orig, void* self, void* msg) {
         }
     }
     if (over) n = 0;                                       /* more listeners than expected: not quiet */
-    for (int i = 0; i < n; ++i) *word[i] = 1;
+    /* + 16 is the entry's iteration state: 1 removed while iterating (the end of the walk, 0x08a2da88, erases it),
+       2 added while iterating (skipped, made 0 at the end). 2, never 1: a 1 took the CIC's listeners off the proxy
+       for good, and its pages had no iDrive after the first quiet message (CPLOGS 26). */
+    for (int i = 0; i < n; ++i) *word[i] = 2;
     int rc = ((MsgHandler)orig)(self, msg);
     for (int i = n - 1; i >= 0; --i) *word[i] = was[i];
     return rc;
@@ -4021,15 +4030,101 @@ static void ec_notify(void* self) {
     ((Notify)0x08863198UL)((char*)self + 288, self);
     ((Notify)0x08863198UL)((char*)self + 372, self);
 }
-static int g_cb_cic = 0;                                   /* a key around the knob that went to the CIC is down */
-/* What a status message of proxy k does; 1: the CIC's listeners get it too (quiet was on). */
+/* CarPlay on screen and the user's: the knob, its keys and the wheel's voice / telephone keys are CarPlay's. Not
+   g_live_disp alone: after a key that left CarPlay it stays set until the picture is hidden, and the CIC's own
+   pages must have their keys from the first press. */
+static int ec_shown() { return g_live_disp && g_live_user && !g_cam; }
+/* A key around the knob that went to the CIC is down: 1 as it is, 2 as MENU (the exit key, CarPlay's cic_home). */
+static int g_cb_cic = 0;
+static int g_cb_key = 0;                                   /* a key around the knob that went to CarPlay: btn + 1, or */
+#define CB_KEY_BACK 100                                    /* BACK (AP_BUTTON_BACK) */
+static unsigned g_cb_sensor = 0;                           /* the held key's (scluster << 8 | sensor) */
+/* The keys around the knob in CccsPushButton (scluster 0 at + 456, its sensor bit at + 460), as HmiMain 0920E's
+   CMainMenuCCSController::onCCSPushButton maps them: 1 MENU, 2 BACK, 4 OPTION, 8 RADIO, 16 CD, 32 NAV, 64 TEL.
+   Returns the TerminalUI key (1 MENU, 2 BACK, 3 OPTION, 4 MEDIA, 5 RADIO, 6 TEL, 7 NAV) or 0. */
+static int cccs_tui_key(unsigned scluster, unsigned sensor) {
+    if (scluster) return 0;
+    switch (sensor) {
+    case 1: return 1; case 2: return 2; case 4: return 3; case 8: return 5;
+    case 16: return 4; case 32: return 7; case 64: return 6;
+    default: return 0;
+    }
+}
+/* No hardkey set to cic_home in buttons.txt: OPTION is, so there is always a way back to the CIC. */
+static int cccs_exit_set() {
+    for (int i = 0; i < CPL_BTN_TUI_COUNT; ++i) if (btn_cfg()->action[i] == CPL_ACT_CIC_HOME) return 1;
+    return 0;
+}
+static void cccs_leave(const char* why, int key, unsigned sensor) {
+    tilt_release(why); tui_keys_release(why);
+    g_live_user = 0; g_focus_left = 1;
+    if (g_logs) { char b[96]; unsigned n = put_str(b, 0, "CCCS key "); n = put_int(b, n, key);
+                  n = put_str(b, n, " sensor "); n = put_int(b, n, (int)sensor);
+                  n = put_str(b, n, " -> "); n = put_str(b, n, why); n = put_str(b, n, ", leave CarPlay display");
+                  b[n] = 0; clog(b); }
+}
+/* The press of a key around the knob while CarPlay is shown: buttons.txt's action as with the TerminalUI hook
+   (menu, option, media, radio, tel, nav); BACK is CarPlay's Back. Returns what ec_forward does with it. */
+static int cccs_key_down(unsigned scluster, unsigned sensor) {
+    int key = cccs_tui_key(scluster, sensor);
+    if (key == 2 && g_cp_input) {
+        int rc = g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_BACK, 1);
+        g_cb_key = CB_KEY_BACK; clog_btn_action("back", "back", "down", rc);
+        return 0;
+    }
+    int btn = key ? cpl_button_from_tui_key((unsigned)key) : -1;
+    int act = btn >= 0 ? (int)btn_cfg()->action[btn] : CPL_ACT_STOCK;
+    if (btn == CPL_BTN_OPTION && !cccs_exit_set()) act = CPL_ACT_CIC_HOME;
+    if (act == CPL_ACT_CIC_HOME) {                         /* to the CIC as MENU: its main menu, as cic_home */
+        cccs_leave("cic_home (MENU to the CIC)", key, sensor);
+        g_cb_cic = 2;
+        return 2;
+    }
+    if (act != CPL_ACT_STOCK && tui_act_down(g_tui_slots[btn], act, cpl_button_name(btn))) {
+        g_cb_key = btn + 1;
+        return 0;
+    }
+    cccs_leave("stock (the CIC's)", key, sensor);          /* stock, or a key not known: the CIC's */
+    g_cb_cic = 1;
+    return 1;
+}
+static void cccs_key_up() {
+    if (g_cb_key == CB_KEY_BACK) {
+        int rc = g_cp_input ? g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_BACK, 0) : -1;
+        clog_btn_action("back", "back", "up", rc);
+    } else if (g_cb_key > 0 && g_cb_key <= CPL_BTN_TUI_COUNT) {
+        int btn = g_cb_key - 1;
+        TuiKeySlot& sl = g_tui_slots[btn];
+        int held = sl.held_btn_p1;
+        sl.swallowed = 0; sl.held_btn_p1 = 0; sl.cic_home_armed = 0;
+        if (held) {
+            int rc = g_cp_input ? g_cp_input(CICPLAY_IN_BUTTON, held - 1, 0) : -1;
+            clog_btn_action(cpl_button_name(btn), cpl_action_name(btn_cfg()->action[btn]), "up", rc);
+        }
+    }
+    g_cb_key = 0;
+}
+/* What a status message of proxy k does; 1: the CIC's listeners get it too (quiet was on), 2: as MENU. */
 static int ec_forward(int k, const unsigned char* d, const unsigned char* prev, int had) {
-    int shown = g_live_disp && !g_cam && g_cp_input;
+    int shown = ec_shown() && g_cp_input;
     if (k == 6) {                                          /* CccsPushButton: push, tilt, the keys around the knob */
-        unsigned st = ec_u32(d + 12), dir = ec_u32(d + 16), code = ec_u32(d + 20);
+        unsigned st = ec_u32(d + 12), dir = ec_u32(d + 16), code = ec_u32(d + 20), sensor = d[24];
+        unsigned id = code << 8 | sensor;
+        /* A press of another key while one is held: the held key's release was lost, it is let go. */
+        if ((g_cb_cic || g_cb_key) && st && code != 0x1e && code != 0x1d && id != g_cb_sensor) {
+            clog("CCCS key: another key pressed, the held one let go");
+            if (g_cb_key) cccs_key_up();
+            g_cb_cic = 0;
+            if (!shown) return 1;                          /* muted for the held key: the CIC's, as it is */
+        }
         if (g_cb_cic) {                                    /* a CIC key's press: its release is the CIC's too */
+            int give = g_cb_cic;
             if (!st) g_cb_cic = 0;
-            return 1;
+            return give;
+        }
+        if (g_cb_key && code != 0x1e && code != 0x1d) {    /* a key CarPlay took: its long press, its release */
+            if (!st) cccs_key_up();
+            return 0;
         }
         if (!shown) {
             /* CarPlay running but its picture left (a key went to the CIC): a long push brings it back. */
@@ -4038,16 +4133,10 @@ static int ec_forward(int k, const unsigned char* d, const unsigned char* prev, 
             }
             return 0;
         }
-        if (code != 0x1e && code != 0x1d) {                /* MENU, BACK, OPTION, NAV, ...: the CIC's, and leave */
-            if (st) {
-                g_cb_cic = 1;
-                tilt_release("CIC key"); tui_keys_release("CIC key");
-                g_live_user = 0; g_focus_left = 1;
-                if (g_logs) { char b[80]; unsigned n = put_str(b, 0, "CCCS key code "); n = put_int(b, n, (int)code);
-                              n = put_str(b, n, " byte460 "); n = put_int(b, n, d[24]);
-                              n = put_str(b, n, " -> CIC, leave CarPlay display"); b[n] = 0; clog(b); }
-            }
-            return 1;
+        if (code != 0x1e && code != 0x1d) {                /* MENU, BACK, OPTION, NAV, ...: buttons.txt */
+            if (!st) return 0;                             /* a release without its press (before CarPlay): dropped */
+            g_cb_sensor = id;
+            return cccs_key_down(code, sensor);
         }
         /* tilt: 1 up, 4 down, 8 left, 2 right in this car (CPLOGS 23: left and right came the other way round) */
         int key = dir == 1 ? 9 : dir == 4 ? 10 : dir == 8 ? 11 : dir == 2 ? 12 : 0;   /* tilt_key's N S W E */
@@ -4102,7 +4191,7 @@ static int ec_hook(int k, void* self, void* msg) {
     int status = msg && *((const unsigned char*)msg + 8) == 12;
     /* CCCS rotary / button and the wheel's voice / telephone keys are CarPlay's alone while it is on screen (or a
        CIC key around the knob is down: ec_forward hands its messages on). */
-    int quiet = status && k >= 5 && ((g_live_disp && !g_cam) || (k == 6 && g_cb_cic));
+    int quiet = status && k >= 5 && (ec_shown() || (k == 6 && (g_cb_cic || g_cb_key)));
     int rc = quiet ? ec_quiet_call(h.orig, self, msg) : ((MsgHandler)h.orig)(self, msg);
     if (!status) return rc;
     const unsigned char* d = (const unsigned char*)self + 436;
@@ -4113,12 +4202,20 @@ static int ec_hook(int k, void* self, void* msg) {
     int had = h.have; h.have = 1;
     if (!same && g_logs) {
         static const char hx[] = "0123456789abcdef";
-        char b[160]; unsigned n = put_str(b, 0, h.tag); n = put_str(b, n, g_live_disp ? " (shown)" : " (hidden)");
+        char b[160]; unsigned n = put_str(b, 0, h.tag);
+        n = put_str(b, n, ec_shown() ? " (shown)" : g_live_disp ? " (away)" : " (hidden)");
         for (int i = 0; i < EC_BYTES; ++i) { b[n++] = ' '; b[n++] = hx[d[i] >> 4]; b[n++] = hx[d[i] & 15]; }
         b[n] = 0; clog(b);
     }
-    int give = same ? (k == 6 && g_cb_cic) : ec_forward(k, d, prev, had);
-    if (quiet && give) ec_notify(self);
+    int give = same ? (k == 6 ? g_cb_cic : 0) : ec_forward(k, d, prev, had);
+    if (quiet && give) {
+        /* 2: the exit key reaches the CIC as MENU (its sensor bit 1), for the CIC's main menu. */
+        unsigned char* sensor = (unsigned char*)self + 460;
+        unsigned char was = *sensor;
+        if (give == 2) *sensor = 1;
+        ec_notify(self);
+        *sensor = was;
+    }
     return rc;
 }
 static int ec_hook0(void* s, void* m) { return ec_hook(0, s, m); }
@@ -4158,6 +4255,8 @@ static void ec_restore() {
     if (g_mfl_voice && g_cp_input) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SIRI, 0);
     if (g_mfl_tel && g_cp_input) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_CALL_ACCEPT, 0);
     if (g_cb_tilt) tilt_release("session end");
+    if (g_cb_key) cccs_key_up();
+    g_cb_cic = 0;
     g_ec_push_down = 0; g_cb_select = 0; g_cb_tilt = 0; g_mfl_voice = 0; g_mfl_tel = 0;
 }
 static void keys_install() {

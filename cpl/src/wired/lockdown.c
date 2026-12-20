@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/stat.h>
 
 #include <mbedtls/asn1write.h>
 #include <mbedtls/ctr_drbg.h>
@@ -258,6 +261,115 @@ static int make_rsa(mbedtls_pk_context *pk, mbedtls_ctr_drbg_context *drbg)
     return rc ? rc : mbedtls_rsa_gen_key(mbedtls_pk_rsa(*pk), mbedtls_ctr_drbg_random, drbg, 2048, 65537);
 }
 
+/* The root and host keys do not depend on the phone: they are kept in g_keys_path (two PEM keys, root then host)
+ * and made only once. Making them takes about a minute on the CIC's SH4 and ran at the worker's priority (11, round
+ * robin), above most of the system's threads (10): on CIC B0909-500-0920E the system watchdog reset the CIC in the
+ * middle of it, and the first time the phone gave up waiting. So they are made at KEYGEN_PRIO, below the system. */
+#define KEYGEN_PRIO 9
+static char g_keys_path[600];
+
+void pair_keys_path(const char *path)
+{
+    snprintf(g_keys_path, sizeof(g_keys_path), "%s", path ? path : "");
+}
+
+static int keys_load(mbedtls_pk_context *root, mbedtls_pk_context *host, mbedtls_ctr_drbg_context *drbg)
+{
+    static const char end[] = "-----END";
+    FILE *f = g_keys_path[0] ? fopen(g_keys_path, "rb") : NULL;
+    if (!f)
+        return -1;
+    char *buf = malloc(16384);
+    size_t n = buf ? fread(buf, 1, 16383, f) : 0;
+    fclose(f);
+    int rc = -1;
+    if (buf && n) {
+        buf[n] = '\0';
+        char *e = strstr(buf, end);
+        char *nl = e ? strchr(e, '\n') : NULL;
+        if (nl) {
+            char keep = nl[1];
+            nl[1] = '\0';   /* the root key ends here */
+            size_t rl = (size_t)(nl + 1 - buf) + 1;
+            rc = mbedtls_pk_parse_key(root, (unsigned char *)buf, rl, NULL, 0, mbedtls_ctr_drbg_random, drbg);
+            nl[1] = keep;
+            if (rc == 0) {
+                char *h = nl + 1;
+                rc = mbedtls_pk_parse_key(host, (unsigned char *)h, strlen(h) + 1, NULL, 0,
+                                          mbedtls_ctr_drbg_random, drbg);
+            }
+        }
+    }
+    free(buf);
+    if (rc != 0) {
+        LOGW(TAG, "%s does not hold two keys: making them again", g_keys_path);
+        mbedtls_pk_free(root);
+        mbedtls_pk_free(host);
+        mbedtls_pk_init(root);
+        mbedtls_pk_init(host);
+        return -1;
+    }
+    return 0;
+}
+
+static void keys_save(mbedtls_pk_context *root, mbedtls_pk_context *host)
+{
+    unsigned char *pem = malloc(8192);
+    char tmp[620];
+    if (!g_keys_path[0] || !pem) {
+        free(pem);
+        return;
+    }
+    snprintf(tmp, sizeof(tmp), "%s.new", g_keys_path);
+    FILE *f = fopen(tmp, "wb");
+    int ok = f != NULL;
+    if (ok && (mbedtls_pk_write_key_pem(root, pem, 8192) != 0 || fputs((char *)pem, f) < 0))
+        ok = 0;
+    if (ok && (mbedtls_pk_write_key_pem(host, pem, 8192) != 0 || fputs((char *)pem, f) < 0))
+        ok = 0;
+    if (f && fclose(f) != 0)
+        ok = 0;
+    memset(pem, 0, 8192);
+    free(pem);
+    if (ok)
+        chmod(tmp, 0600);
+    if (!ok || rename(tmp, g_keys_path) != 0) {
+        LOGW(TAG, "could not keep the keys in %s", g_keys_path);
+        remove(tmp);
+        return;
+    }
+    LOGI(TAG, "root and host keys kept in %s", g_keys_path);
+}
+
+/* Both keys: from g_keys_path, else made below the system's priority and kept. */
+static int host_keys(mbedtls_pk_context *root, mbedtls_pk_context *host, mbedtls_ctr_drbg_context *drbg)
+{
+    if (keys_load(root, host, drbg) == 0) {
+        LOGI(TAG, "root and host keys from %s", g_keys_path);
+        return 0;
+    }
+    struct sched_param sp, low;
+    int policy, rc, lowered = 0;
+    if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0 && sp.sched_priority > KEYGEN_PRIO) {
+        low = sp;
+        low.sched_priority = KEYGEN_PRIO;
+        lowered = pthread_setschedparam(pthread_self(), policy, &low) == 0;
+    }
+    LOGI(TAG, "making the root and host keys (RSA-2048, about a minute) at priority %d",
+         lowered ? KEYGEN_PRIO : sp.sched_priority);
+    time_t t0 = time(NULL);
+    rc = make_rsa(root, drbg);
+    if (rc == 0)
+        rc = make_rsa(host, drbg);
+    if (lowered)
+        pthread_setschedparam(pthread_self(), policy, &sp);
+    if (rc == 0) {
+        LOGI(TAG, "keys made in %d s", (int)(time(NULL) - t0));
+        keys_save(root, host);
+    }
+    return rc;
+}
+
 int pair_record_generate(struct pair_record *pr, const uint8_t *device_public_key, size_t len,
                          const char *system_buid)
 {
@@ -279,12 +391,11 @@ int pair_record_generate(struct pair_record *pr, const uint8_t *device_public_ke
         goto done;
     memcpy(dev, device_public_key, len);
     dev[len] = '\0';
-    LOGI(TAG, "generating the pair record (two RSA-2048 keys)");
+    LOGI(TAG, "generating the pair record");
     if ((rc = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
                                     (const unsigned char *)"cp-pair", 7)) != 0 || (++step, 0) ||
         (rc = mbedtls_pk_parse_public_key(&device, dev, len + 1)) != 0 || (++step, 0) ||
-        (rc = make_rsa(&root, &drbg)) != 0 || (++step, 0) ||
-        (rc = make_rsa(&host, &drbg)) != 0 || (++step, 0) ||
+        (rc = host_keys(&root, &host, &drbg)) != 0 || (++step, ++step, 0) ||
         (rc = make_cert(&root, ROOT_NAME, &root, 1, &drbg, pem, 8192)) != 0 ||
         data_item(d, "RootCertificate", pem) || (++step, 0) ||
         (rc = make_cert(&host, HOST_NAME, &root, 0, &drbg, pem, 8192)) != 0 ||

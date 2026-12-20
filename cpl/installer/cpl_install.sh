@@ -67,7 +67,7 @@ cpl_switches() {
 # changed blob gives a new image (and the one reboot). The stick decides: CPL/h264blob*.bin checked, then
 # installed; not on the stick (or bad) -> the CIC's copy is removed. One blob per DSP image: 2363004 (C1A)
 # is linked elsewhere and is a file of its own (h264blob.bin is for 2356132-20100420, C13), as are 2362340 (CIC
-# 1023C's DSP 4.01), 2362232 (CIC 1023B's DSP 3.92) and 2026684 (CIC 0947B's DSP of Sep 4 2009). A blob dspload refuses
+# 1023C's DSP 4.01), 2362232 (CIC 1023B's DSP 3.92) and 2026684 (CIC 0947B's DSP of Sep 4 2009, and CIC 0920E's of Apr 16 2009). A blob dspload refuses
 # for this image (rc 6) is removed and the image built without it (no CarPlay picture).
 # The image is always rebuilt from the car's own copy and installed only if different.
 cpl_dsp() {
@@ -175,6 +175,15 @@ cpl_install() {
     fi
     cpl_icons
     cpl_switches
+    # autostart.run left by an automatic start that did not finish keeps auto-open off until the Auto-open button
+    # is pressed; a build without a CarPlay page in its menus (B0909-500-0920E) has no such button: the stick's
+    # CPLSET/autostart.clear takes the mark away.
+    if [ -f "$USB/CPLSET/autostart.clear" ] && [ -f "$CDIR/autostart.run" ]; then
+        rm -f "$CDIR/autostart.run" && echo "AUTOSTART_MARK_CLEARED"
+    fi
+    # With logs.on the log folder is made here: CPPlugin.so only makes it when CarPlay starts or Logging is pressed,
+    # so without a CarPlay page in the menu (B0909-500-0920E) its log from boot had nowhere to go.
+    [ -f "$CDIR/logs.on" ] && { [ -d "$CDIR/logs" ] || mkdir "$CDIR/logs"; } && echo "CPL_LOG_DIR_READY"
     CCHG=0
     for S in so xml manifest; do "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" || CCHG=1; done
     if [ "$CCHG" = 1 ]; then
@@ -185,7 +194,19 @@ cpl_install() {
         }
         COK=1
         CGONE=
-        mkdir -p "$CTARGET" || COK=0
+        # Old HmiMain builds (B0909-500-0920E) come without a Plugins directory; HmiMain (/usr/Hmi/bin) reads
+        # ../data/ro/Plugins. One level at a time (the CIC's mkdir -p walks up to /mnt, which fails there), and
+        # only below a data/ro that is there.
+        if [ ! -d "$PLUG" ]; then
+            echo "CPL_PLUGINS_DIR_MISSING $PLUG"
+            ls -ld /usr/Hmi/data /usr/Hmi/data/ro /mnt/EFS_RO/Hmi /mnt/EFS_RO/Hmi/data /mnt/EFS_RO/Hmi/data/ro
+            if [ -d "${PLUG%/*}" ] && mkdir "$PLUG"; then
+                echo "CPL_PLUGINS_DIR_CREATED $PLUG"
+            else
+                COK=0
+            fi
+        fi
+        [ "$COK" = 1 ] && { [ -d "$CTARGET" ] || mkdir "$CTARGET"; } || COK=0
         rm -f "$CTARGET"/.CPPlugin.*.new
         for S in so xml manifest; do
             [ "$COK" = 1 ] || break
@@ -231,10 +252,23 @@ cpl_install() {
             return 1
         fi
         echo CPL_PLUGIN_INSTALLED
+        # Where HmiMain looks: the same files there, or the plugin will not be loaded.
+        [ -d /usr/Hmi/data/ro ] && { "$V" verify /usr/Hmi/data/ro/Plugins/CPL/CPPlugin.so "$CPAY/CPPlugin.so" && echo "CPL_PLUGIN_SEEN_BY_HMI" || echo "CPL_PLUGIN_NOT_IN_HMI_DIR /usr/Hmi/data/ro/Plugins/CPL"; }
         CHANGED=1
     else
         echo CPL_PLUGIN_SAME
     fi
+
+    # HmiMain puts a plugin's page into its menus through CRemoteHmiIds, which keeps the ids it gives out in
+    # ../data/rw/hmigen/RemoteHmiIds.txt (B0909-500-0920E: "File for RemoteHmiIds can not be created in
+    # hmi/data/rw/hmigen/"). A CIC that never had a plugin may not have that folder: it is made here (only it, one
+    # level, in HmiMain's own rw folder), and what is there is logged.
+    echo "== hmi rw"
+    ls -l /usr/Hmi/data /usr/Hmi/data/rw
+    if [ -d /usr/Hmi/data/rw ] && [ ! -d /usr/Hmi/data/rw/hmigen ]; then
+        mkdir /usr/Hmi/data/rw/hmigen && echo "CPL_HMIGEN_DIR_CREATED" || echo "CPL_HMIGEN_DIR_FAILED"
+    fi
+    [ -d /usr/Hmi/data/rw/hmigen ] && ls -l /usr/Hmi/data/rw/hmigen
 
     for ALT in /mnt/hbuser/*/ro/Plugins; do
         [ -d "$ALT" ] || continue

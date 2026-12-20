@@ -44,6 +44,9 @@ struct pl *lockdown_get_value(struct lockdown *ld, const char *domain, const cha
  * Slow: two 2048-bit RSA keys. Returns 0 or -1. */
 int pair_record_generate(struct pair_record *pr, const uint8_t *device_public_key, size_t len,
                          const char *system_buid);
+/* Where pair_record_generate keeps the root and host keys between pairings (they do not depend on the phone), so
+ * the two RSA-2048 keys are made once. Empty or never set: made for every record. */
+void pair_keys_path(const char *path);
 /* Reads and writes the record as an XML plist file. */
 int pair_record_load(struct pair_record *pr, const char *path);
 int pair_record_save(const struct pair_record *pr, const char *path);

@@ -208,6 +208,11 @@ int iphone_wired_open(struct cp_usb *usb, const struct iphone_wired_config *cfg,
     }
     LOGI(TAG, "iPhone \"%s\", iOS %s, %s", out->name, out->ios, out->udid);
     snprintf(path, sizeof(path), "%s/%s.plist", dir, out->udid);
+    {
+        char keys[560];
+        snprintf(keys, sizeof(keys), "%s/hostkeys.pem", dir);
+        pair_keys_path(keys);
+    }
 
     int repaired = 0;
     for (;;) {

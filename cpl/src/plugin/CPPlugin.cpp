@@ -387,7 +387,10 @@ static void capture_hmi_pu() {
         0x86,0x2f,0xc6,0x2f,0xe6,0x2f,0x22,0x4f,0x12,0xc7,0x12,0xdc,0x0c,0x3c,0x12,0xd1,
         0x03,0x01,0xf3,0x6e,0x08,0x20,0x09,0x8d,0x00,0xe8,0x03,0x64,0x0f,0xd0,0xce,0x05
     };
+    /* First: B0909-500-0920E's HmiMain ends at 0x08d0c2c4, so the addresses of later builds above it are not mapped
+     * there; it is tried before them (and returns), while 0x08a1c9f4 is code in every other build. */
     static const unsigned long kPuAddrs[] = {
+        0x08a1c9f4UL, /* B0909-500-0920E */
         0x08d5c528UL, /* 9283417A (E9x) */
         0x08d5b544UL, /* B1107-501-1121A */
         0x08d5c930UL, /* B1107-501-1123S (F30), B1107-501-1123Q (Build 41) */
@@ -416,6 +419,14 @@ static void capture_hmi_pu() {
         if (j == 32) {
             sh_hmi_pu = ((CurPuFn)kPuAddrs[i])();
             sh_hmi_pu_fn = kPuAddrs[i];
+            if (i == 0 && sh_hmi_pu) {
+                /* B0909-500-0920E: CHmiAppProcUnit::init (0x0818aeec) makes the generator that puts plugin pages
+                 * into the menus (0x081f51c8, kept at +2280) only when the word at +332 is 1. Logged to see why
+                 * this build shows no CarPlay entry; read only. */
+                sh_clog_val("0920E ProcUnit +332 (generator only if 1)", *(const int*)((const char*)sh_hmi_pu + 332));
+                sh_clog_val("0920E ProcUnit +2280 generator", *(const int*)((const char*)sh_hmi_pu + 2280));
+            }
+            sh_clog_val("ProcUnit fn", (int)kPuAddrs[i]);
             return;
         }
     }

@@ -126,6 +126,7 @@ static const struct {
     struct { long off; unsigned old_w; } t[NTAB];
     unsigned slot_lo, slot_hi;
     struct { long off; unsigned addr, old_w; } h[NHOOK];   /* B call sites a v2 blob re-points; 0 = none */
+    unsigned fnv2;    /* another build with this row's layout and every site word, only other bytes (0 none) */
 } kImg[] = {
     /* Entry, FNV, table words, gap and hook sites of this image (C1A / B1107-501-1121A, DSP 4.05).
      * Its blob is another file (h264blob_2363004.bin, linked at 0x819f70e0): 2356132's blob
@@ -231,7 +232,12 @@ static const struct {
     }, 0x819c7f18u, 0x81ec0000u,
     {   /* pciipc_stream_dma_step: B pci_master_read (0x81f4c5b8), B pci_master_write (0x81f4c4c8) */
         { 0x042da8L, 0x81ec3074u, 0x0112ab10u }, { 0x042e68L, 0x81ec3134u, 0x01127510u },
-    } },
+    },
+    /* CIC B0909-500-0920E Build 84's image (MARGI VERSION "Apr 16 2009 10:11:54", H.264 1.9.4.25; sha256
+     * 64a7198c...), untested on hardware. Same size, entry and boot table (69 records) as the Sep 2009 build, every
+     * patch, table and hook site holds the same stock word and every shim address (shim_image_2026684.h) is code at
+     * the same place; only other bytes (its build strings among them) differ. Same blob, h264blob_2026684.bin. */
+    0x6e7b4197u },
     { "2356132-20100420", 2356132L, 0x819dd8a0u, 0x8319b024u, {
         { 0x0996f8L, 0x02016829u, 0x02028029u, 0x02019029u },   /* width <= 1280 (prev_w = 800) */
         { 0x1dc2c4L, 0x02801728u, 0x028019a8u },
@@ -468,7 +474,7 @@ static int patch(const char *out)
     }
     if (kImg[k].fnv) {
         unsigned h = fnv1a(img, n);
-        if (h != kImg[k].fnv) { printf("PATCH unknown DSP image (%s: fnv 0x%08x)\n", kImg[k].name, h); free(img); blob_free(&nb); return 1; }
+        if (h != kImg[k].fnv && (!kImg[k].fnv2 || h != kImg[k].fnv2)) { printf("PATCH unknown DSP image (%s: fnv 0x%08x)\n", kImg[k].name, h); free(img); blob_free(&nb); return 1; }
     }
     for (i = 0; i < NPATCH; i++)
         put_be32(img + kImg[k].p[i].off, kImg[k].p[i].new_w);

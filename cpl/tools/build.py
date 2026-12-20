@@ -209,9 +209,27 @@ class Tool:
         self.env['PATH'] = str(self.bin) + os.pathsep + self.env['PATH']
 
     def run(self, tool, args):
-        cmd = [str(self.bin / exe(tool))] + [str(a) for a in args]
+        args = [str(a) for a in args]
+        try:
+            return self._run(tool, args)
+        except SystemExit as e:
+            # gcc 3.3.5's cc1 runs out of stack on some hosts (Windows 11: monocypher.c's blake2b_compress, a
+            # segfault) when -finline-functions inlines the BLAKE2b rounds: that file is built once more without it.
+            if 'internal compiler error' not in str(e) or '-finline-functions' not in args:
+                raise
+            print(f'   {tool}: internal compiler error, again without -finline-functions: {args[-3]}')
+            return self._run(tool, [a for a in args if a != '-finline-functions'])
+
+    def _run(self, tool, args):
+        cmd = [str(self.bin / exe(tool))] + args
+        line = cmd
+        if os.name == 'nt':
+            # The toolchain's cygwin1.dll reads \" as a literal quote only inside a quoted argument: unquoted
+            # (-DPACKAGE_VERSION=\"2.11.4\", as subprocess writes an argument without spaces) it opens a quote that
+            # swallows the rest of the line ("no input files"). So such an argument goes whole in double quotes.
+            line = ' '.join('"' + a.replace('"', '\\"') + '"' if '"' in a else subprocess.list2cmdline([a]) for a in cmd)
         for _ in range(10):  # the old cygwin toolchain fails transiently on fork
-            r = subprocess.run(cmd, env=self.env, cwd=ROOT, capture_output=True, text=True)
+            r = subprocess.run(line, env=self.env, cwd=ROOT, capture_output=True, text=True)
             if r.returncode == 0:
                 return r.stdout + r.stderr
             if not any(k in r.stderr for k in ('fork', 'heap allocated', 'died')):

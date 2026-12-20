@@ -575,7 +575,9 @@ static unsigned long iba_xlat(const IbaProfile* p, unsigned long a) {
 static unsigned long iba_a(unsigned long a) { return iba_xlat(g_iba_profile, a); }
 static int iba_sig_ok(const IbaProfile* p, unsigned long a, const unsigned char* bytes) {
     for (unsigned i = 0; i < p->nfix; ++i) if (p->fix[i].from == a) { bytes = p->fix[i].bytes; break; }
-    const unsigned char* code = (const unsigned char*)iba_xlat(p, a);
+    unsigned long at = iba_xlat(p, a);
+    if (!at) return 1;   /* not in this build: the code that would call it does without (iba_handle) */
+    const unsigned char* code = (const unsigned char*)at;
     for (unsigned j = 0; j < 32; ++j) if (code[j] != bytes[j]) return 0;
     return 1;
 }
@@ -611,10 +613,23 @@ static int g_iba_suspended = 0;
 static const char* const kIbaNames[] = {"check", "request audio 0x80", "show picture", "hide picture",
  "release audio", "waiting for ACK", "display running", "finished", "failed"};
 static void* iba_off(void* p, unsigned n) { return (char*)p + n; }
-/* The connection master's members (and its listener properties) sit pxy_delta bytes off the offsets written here, and
- * COSQNXGFLayerMgr's SetAlpha / GetAlpha / commit lm_slot_delta slots off 14 / 15 / 18: both 0 but for
- * B1003-500-0947B (-8 and -1, iba_profiles.h). */
-static void* iba_cm(unsigned n) { return iba_off(g_iba_cm, n + (g_iba_profile ? g_iba_profile->pxy_delta : 0)); }
+/* The connection master's members (and its listener properties) sit pxy_delta bytes off the offsets written here
+ * (B0909-500-0920E: a table of its own, IbaProfile::cm), and COSQNXGFLayerMgr's SetAlpha / GetAlpha / commit
+ * lm_slot_delta slots off 14 / 15 / 18: 0 but for B1003-500-0947B (-8 and -1) and B0909-500-0920E (-1). */
+static unsigned iba_cm_off(unsigned n) {   /* B0909-500-0920E: member by member (IbaProfile::cm) */
+    const IbaProfile* p = g_iba_profile;
+    if (!p) return n;
+    for (unsigned i = 0; i < p->ncm; ++i) if (p->cm[i].from == n) return p->cm[i].to;
+    return n + p->pxy_delta;
+}
+static void* iba_cm(unsigned n) { return iba_off(g_iba_cm, iba_cm_off(n)); }
+/* The connection table property's entry count (byte) and entry array (pointer). */
+static unsigned hsct_count_at(void* prop) {
+    return *((unsigned char*)prop + (g_iba_profile && g_iba_profile->hsct_count ? g_iba_profile->hsct_count : 116));
+}
+static const unsigned char* hsct_arr_at(void* prop) {
+    return *(const unsigned char* const*)((char*)prop + (g_iba_profile && g_iba_profile->hsct_arr ? g_iba_profile->hsct_arr : 132));
+}
 static unsigned lm_slot(unsigned s) { return s + (g_iba_profile ? g_iba_profile->lm_slot_delta : 0); }
 static int iba_before(const char* tag) {
     if (g_logs) { char b[112]; unsigned n = put_str(b, 0, "BEFORE "); n = put_str(b, n, tag); b[n] = 0; clog(b); }
@@ -676,7 +691,7 @@ static int iba_signatures() {
 static int iba_list(void* proxy, unsigned offset, void* cb, int property = 0) {
     typedef int (*AddListener)(void*, void*, void*, unsigned);
     if (!iba_before("register listener")) return 0;
-    return ((AddListener)(property ? iba_a(0x082c2268UL) : iba_a(0x082c2148UL)))(iba_off(proxy, offset + (g_iba_profile ? g_iba_profile->pxy_delta : 0)), g_iba_target, cb, 0);
+    return ((AddListener)(property ? iba_a(0x082c2268UL) : iba_a(0x082c2148UL)))(iba_off(proxy, iba_cm_off(offset)), g_iba_target, cb, 0);
 }
 /* The connection master's HighSyncConnectionTableExt (cm+0x890): every audio connection
  * that is built, as 8-byte entries {u16 connection id, u16 pad, u32 state}; the entry
@@ -697,8 +712,8 @@ static void hsct_log(const char* why) {
     char b[200]; unsigned n = put_str(b, 0, "HSCT ");
     if (!((Valid)iba_a(0x08d1ae64UL))(prop)) n = put_str(b, n, "(not valid)");
     else {
-        unsigned count = *((unsigned char*)prop + 116);
-        const unsigned char* arr = *(const unsigned char* const*)((char*)prop + 132);
+        unsigned count = hsct_count_at(prop);
+        const unsigned char* arr = hsct_arr_at(prop);
         n = put_str(b, n, "n="); n = put_int(b, n, (int)count);
         for (unsigned i = 0; arr && i < count && i < 16 && n < 170; ++i) {
             unsigned id = *(const unsigned short*)(arr + 8 * i);
@@ -793,8 +808,8 @@ static int hsct_has(const unsigned short* ids, unsigned cnt, unsigned skip, unsi
     if (!g_iba_cm || !g_hsct_vptr) return -1;
     void* prop = iba_cm(0x890);
     if (*(unsigned long*)prop != g_hsct_vptr || !((Valid)iba_a(0x08d1ae64UL))(prop)) return -1;
-    unsigned count = *((unsigned char*)prop + 116);
-    const unsigned char* arr = *(const unsigned char* const*)((char*)prop + 132);
+    unsigned count = hsct_count_at(prop);
+    const unsigned char* arr = hsct_arr_at(prop);
     if (!arr) return count ? -1 : 0;
     for (unsigned i = 0; i < count; ++i) {
         unsigned id = *(const unsigned short*)(arr + 8 * i);
@@ -864,7 +879,12 @@ static int iba_check(void* app) {
 }
 static unsigned iba_handle() {
     typedef unsigned short (*Role)();
-    unsigned h = ((((Role)iba_a(0x08d6ebbcUL))() & 0xffffU) << 4) | 0xf000U;
+    typedef void* (*CurPU)();
+    unsigned role;
+    if (g_iba_profile && g_iba_profile->pu_role)   /* no role id function: HmiMain's own handles read it there */
+        role = *(unsigned*)((char*)((CurPU)iba_a(0x08d5c528UL))() + g_iba_profile->pu_role);
+    else role = ((Role)iba_a(0x08d6ebbcUL))();
+    unsigned h = ((role & 0xffffU) << 4) | 0xf000U;
     return (h + (g_iba_sequence++ & 15U)) & 0xffffU;
 }
 static int g_dsp_pid = 0;
@@ -2932,12 +2952,18 @@ static void clog_btn_action(const char* src, const char* act_name, const char* e
     b[n] = 0; clog(b);
 }
 
+static int ec_profile();
+static int ec_quiet_call(unsigned long orig, void* self, void* msg);
 static int key_hook(int which, void* self, void* msg) {
     KeyQuiet* q = &g_kq[which];
     int on = btn_cfg()->action[which == 0 ? CPL_BTN_MFL_SKIP : CPL_BTN_PANEL_SKIP] == CPL_ACT_SKIP;
     QuietInst* in = on && *((const unsigned char*)msg + 8) == 12 ? key_quiet_inst(q, self) : 0;
     int ours = key_quiet_take(q, in, cp_is_source());
-    int rc = ours ? key_quiet_decode(q, self, msg) : key_next(which, self, msg);
+    /* B0909-500-0920E: no quiet decode from ptt_scan ("scan 2"); while CarPlay is the source the key is decoded with
+       the CIC's listeners muted (ec_quiet_call) and goes to the phone alone. */
+    int also = !ours && on && !q->valid && ec_profile() && *((const unsigned char*)msg + 8) == 12 && cp_is_source();
+    int rc = ours ? key_quiet_decode(q, self, msg)
+           : also ? ec_quiet_call(g_kh[which].orig, self, msg) : key_next(which, self, msg);
     if (!on || (ours && !rc)) return rc;
     int v = -1;
     ((KeyGetter)g_kh[which].getter)(self, &v);
@@ -2947,7 +2973,8 @@ static int key_hook(int which, void* self, void* msg) {
         t[n] = 0; clog_val(t, v);
     }
     if (which == 1 && (v == 1 || v == 2)) v = 3 - v;      /* panel: 1 = previous, 2 = next */
-    if (ours) key_forward(v);
+    if (which == 0 && ec_profile() && (v == 1 || v == 2)) v = 3 - v;   /* 0920E's wheel: 1 = previous, 2 = next */
+    if (ours || also) key_forward(v);
     else if (v == 0 && g_key_held) key_forward(0);         /* a press we sent is let go however it ends */
     return rc;
 }
@@ -3916,6 +3943,223 @@ static void gps_restore() {
     g_loc_sent.onloc_ms = 0;
     if (g_gps_mtx_ready) pthread_mutex_unlock(g_gps_mtx);
 }
+/* ---- B0909-500-0920E: the iDrive controller (Ergo Commander, CPxyControlElementsEC) ----
+ * This build has no CTerminalUIInputHandler and never shows the CarPlay page, so no controller event reaches the
+ * plugin through the page (cp_forward_key). Its controller comes in through these proxies instead; each handler
+ * (vtable entry 8) is valid(this, 0); decode(msg, this + 436, ...); valid(this, 1); notify(this + 288, this);
+ * notify(this + 372, this) for a status message (byte msg + 8 == 12): the value is at this + 436 (rotate: a u16
+ * counter there, an s16 at + 438, a u16 at + 440). HmiMain's handler always runs first (nothing is taken from it
+ * yet); every change is logged ("EC ..."), and while CarPlay is on screen a turn goes to the phone as knob steps and
+ * a push as SELECT. The entries are hooked only if they hold the handler this build has there. */
+/* Seen in the car (CPLOGS 19): only CccsRotaryEncoder speaks while the knob turns (its u16 at + 446 counts one up
+ * per click to the right, one down to the left, around 0x8000; two messages a click, + 445 0x23 then 0x20), none of
+ * the CErgoCmd1 proxies; push, tilt and the keys were in none of the six: CccsPushButton (fields at + 436, + 440,
+ * + 444, + 448, + 452, + 456) is hooked to see them. */
+/* CPLOGS 21: CccsPushButton carries push, tilt and the keys around the knob: + 448 1 down / 0 up, + 452 the tilt
+ * (1 up, 4 down, 2 left, 8 right as tilted in that order; 0 none), + 456 a code (0x1e push, 0x1d tilt, 0 other keys)
+ * and + 460 a byte not seen yet (logged: BACK, OPTION and MENU looked alike in the first 24 bytes). Each edge comes
+ * twice. The steering wheel's voice and telephone keys (CPTTButton1, CTelephoneButton: ptt_scan does not know this
+ * build's handlers, "why 2") are hooked here as well, their value at + 436. */
+#define EC_N 9
+#define EC_BYTES 32
+struct EcHook { const char* vtable; const char* tag; unsigned long orig; unsigned long* slot;
+                unsigned char last[EC_BYTES]; int have; };
+static EcHook g_ec[EC_N] = {
+    {"_ZTVN21CPxyControlElementsEC13CErgoCmd1PushE", "EC push", 0x088a5a78UL, 0, {0}, 0},
+    {"_ZTVN21CPxyControlElementsEC18CErgoCmd1CursorAbsE", "EC rotate", 0x088a5ba8UL, 0, {0}, 0},
+    {"_ZTVN21CPxyControlElementsEC14CErgoCmd1SlopeE", "EC tilt", 0x088a5944UL, 0, {0}, 0},
+    {"_ZTVN21CPxyControlElementsEC20CErgoCmd1PushButton1E", "EC button1", 0x088a6014UL, 0, {0}, 0},
+    {"_ZTVN21CPxyControlElementsEC20CErgoCmd1PushButton2E", "EC button2", 0x088a5ee4UL, 0, {0}, 0},
+    {"_ZTVN24CPxyCentralControlSystem17CccsRotaryEncoderE", "CCCS rotary", 0x0889d5c4UL, 0, {0}, 0},
+    {"_ZTVN24CPxyCentralControlSystem14CccsPushButtonE", "CCCS button", 0x0889d970UL, 0, {0}, 0},
+    {"_ZTVN22CPxyControlElementsMFL11CPTTButton1E", "MFL voice", 0x088a72bcUL, 0, {0}, 0},
+    {"_ZTVN22CPxyControlElementsMFL16CTelephoneButtonE", "MFL tel", 0x088a6f40UL, 0, {0}, 0},
+};
+static int g_ec_push_down = 0;
+static int g_cb_select = 0, g_cb_tilt = 0, g_mfl_voice = 0, g_mfl_tel = 0;
+static unsigned ec_u32(const unsigned char* d) {
+    return d[0] | (unsigned)d[1] << 8 | (unsigned)d[2] << 16 | (unsigned)d[3] << 24;
+}
+static int ec_profile() {
+    static const char want[] = "B0909-500-0920E";
+    const char* n = g_iba_profile ? g_iba_profile->name : 0;
+    if (!n) return 0;
+    for (unsigned i = 0; want[i]; ++i) if (n[i] != want[i]) return 0;
+    return 1;
+}
+/* ---- quiet: HmiMain decodes the message, its listeners do not hear it ----
+ * notify(list, sender) (0x08863198) walks a listener list with count (0x08a2d4a4) and at (0x08a2d50c) and skips an
+ * entry whose word at + 16 is not 0. While CarPlay is on screen the hook marks every entry of the proxy's two lists
+ * (+ 288, + 372), runs HmiMain's handler (valid, decode, valid, notify) and puts the marks back: the value is in the
+ * proxy for us, the CIC's pages do not move underneath. ec_notify gives a message to the listeners afterwards, as the
+ * handler would have (a key that is the CIC's). On the HMI thread, as the handler itself. */
+#define EC_QUIET_MAX 32
+static int ec_quiet_call(unsigned long orig, void* self, void* msg) {
+    typedef unsigned (*LstCount)(void*);
+    typedef char* (*LstAt)(void*, unsigned);
+    LstCount count = (LstCount)0x08a2d4a4UL;
+    LstAt at = (LstAt)0x08a2d50cUL;
+    unsigned long* word[EC_QUIET_MAX]; unsigned long was[EC_QUIET_MAX];
+    int n = 0, over = 0;
+    for (int l = 0; l < 2 && !over; ++l) {
+        void* list = (char*)self + (l ? 372 : 288);
+        unsigned c = count(list);
+        for (unsigned i = 0; i < c; ++i) {
+            if (n == EC_QUIET_MAX) { over = 1; break; }
+            unsigned long* w = (unsigned long*)(at(list, i) + 16);
+            word[n] = w; was[n] = *w; ++n;
+        }
+    }
+    if (over) n = 0;                                       /* more listeners than expected: not quiet */
+    for (int i = 0; i < n; ++i) *word[i] = 1;
+    int rc = ((MsgHandler)orig)(self, msg);
+    for (int i = n - 1; i >= 0; --i) *word[i] = was[i];
+    return rc;
+}
+static void ec_notify(void* self) {
+    typedef void (*Notify)(void*, void*);
+    ((Notify)0x08863198UL)((char*)self + 288, self);
+    ((Notify)0x08863198UL)((char*)self + 372, self);
+}
+static int g_cb_cic = 0;                                   /* a key around the knob that went to the CIC is down */
+/* What a status message of proxy k does; 1: the CIC's listeners get it too (quiet was on). */
+static int ec_forward(int k, const unsigned char* d, const unsigned char* prev, int had) {
+    int shown = g_live_disp && !g_cam && g_cp_input;
+    if (k == 6) {                                          /* CccsPushButton: push, tilt, the keys around the knob */
+        unsigned st = ec_u32(d + 12), dir = ec_u32(d + 16), code = ec_u32(d + 20);
+        if (g_cb_cic) {                                    /* a CIC key's press: its release is the CIC's too */
+            if (!st) g_cb_cic = 0;
+            return 1;
+        }
+        if (!shown) {
+            /* CarPlay running but its picture left (a key went to the CIC): a long push brings it back. */
+            if (st == 2 && !dir && code == 0x1e && g_focus_left && g_cp_polling && !g_live_user) {
+                g_focus_left = 0; g_live_user = 1; clog("CCCS long push -> resume CarPlay display");
+            }
+            return 0;
+        }
+        if (code != 0x1e && code != 0x1d) {                /* MENU, BACK, OPTION, NAV, ...: the CIC's, and leave */
+            if (st) {
+                g_cb_cic = 1;
+                tilt_release("CIC key"); tui_keys_release("CIC key");
+                g_live_user = 0; g_focus_left = 1;
+                if (g_logs) { char b[80]; unsigned n = put_str(b, 0, "CCCS key code "); n = put_int(b, n, (int)code);
+                              n = put_str(b, n, " byte460 "); n = put_int(b, n, d[24]);
+                              n = put_str(b, n, " -> CIC, leave CarPlay display"); b[n] = 0; clog(b); }
+            }
+            return 1;
+        }
+        /* tilt: 1 up, 4 down, 8 left, 2 right in this car (CPLOGS 23: left and right came the other way round) */
+        int key = dir == 1 ? 9 : dir == 4 ? 10 : dir == 8 ? 11 : dir == 2 ? 12 : 0;   /* tilt_key's N S W E */
+        if (st && key) {
+            if (g_cb_tilt != key) { tilt_key(key, 1); g_cb_tilt = key; clog_val("CCCS tilt -> key", key); }
+        } else if (g_cb_tilt && (!st || !key)) {
+            tilt_key(g_cb_tilt, 0); g_cb_tilt = 0; clog("CCCS tilt -> released");
+        }
+        if (st && !dir && code == 0x1e) {
+            if (!g_cb_select) { int rc = g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, 1); g_cb_select = 1;
+                                clog_val("CCCS push -> SELECT down, rc", rc); }
+        } else if (!st && g_cb_select) {
+            int rc = g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, 0); g_cb_select = 0;
+            clog_val("CCCS push -> SELECT up, rc", rc);
+        }
+        return 0;
+    }
+    if (!shown) return 0;
+    if (k == 7 || k == 8) {                                /* steering wheel voice / telephone: not 0 = down */
+        int down = ec_u32(d) != 0;
+        int* held = k == 7 ? &g_mfl_voice : &g_mfl_tel;
+        if (down != *held) {
+            *held = down;
+            int rc = g_cp_input(CICPLAY_IN_BUTTON, k == 7 ? AP_BUTTON_SIRI : AP_BUTTON_CALL_ACCEPT, down);
+            clog_val(k == 7 ? (down ? "MFL voice -> Siri down, rc" : "MFL voice -> Siri up, rc")
+                            : (down ? "MFL tel -> call down, rc" : "MFL tel -> call up, rc"), rc);
+        }
+        return 0;
+    }
+    if ((k == 1 || k == 5) && had) {                       /* rotate: the counter's change */
+        int at = k == 5 ? 10 : 0;                          /* CccsRotaryEncoder: the u16 at + 446 */
+        unsigned now = d[at] | (unsigned)d[at + 1] << 8, was = prev[at] | (unsigned)prev[at + 1] << 8;
+        int delta = (short)(unsigned short)(now - was);
+        if (delta && delta > -64 && delta < 64) {
+            int rc = g_cp_input(CICPLAY_IN_KNOB, delta, 0);
+            if (g_logs) { char b[64]; unsigned n = put_str(b, 0, k == 5 ? "CCCS rotary -> knob " : "EC rotate -> knob "); n = put_int(b, n, delta);
+                          n = put_str(b, n, " rc"); b[n] = 0; clog_val(b, rc); }
+        }
+    } else if (k == 0) {                                   /* push: not 0 = down (to be confirmed in the car) */
+        unsigned v = d[0] | (unsigned)d[1] << 8 | (unsigned)d[2] << 16 | (unsigned)d[3] << 24;
+        int down = v != 0;
+        if (down != g_ec_push_down) {
+            int rc = g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, down);
+            g_ec_push_down = down;
+            clog_val(down ? "EC push -> SELECT down, rc" : "EC push -> SELECT up, rc", rc);
+        }
+    }
+    return 0;
+}
+static int ec_hook(int k, void* self, void* msg) {
+    EcHook& h = g_ec[k];
+    int status = msg && *((const unsigned char*)msg + 8) == 12;
+    /* CCCS rotary / button and the wheel's voice / telephone keys are CarPlay's alone while it is on screen (or a
+       CIC key around the knob is down: ec_forward hands its messages on). */
+    int quiet = status && k >= 5 && ((g_live_disp && !g_cam) || (k == 6 && g_cb_cic));
+    int rc = quiet ? ec_quiet_call(h.orig, self, msg) : ((MsgHandler)h.orig)(self, msg);
+    if (!status) return rc;
+    const unsigned char* d = (const unsigned char*)self + 436;
+    int same = h.have;
+    for (int i = 0; same && i < EC_BYTES; ++i) if (d[i] != h.last[i]) same = 0;
+    unsigned char prev[EC_BYTES];
+    for (int i = 0; i < EC_BYTES; ++i) { prev[i] = h.last[i]; h.last[i] = d[i]; }
+    int had = h.have; h.have = 1;
+    if (!same && g_logs) {
+        static const char hx[] = "0123456789abcdef";
+        char b[160]; unsigned n = put_str(b, 0, h.tag); n = put_str(b, n, g_live_disp ? " (shown)" : " (hidden)");
+        for (int i = 0; i < EC_BYTES; ++i) { b[n++] = ' '; b[n++] = hx[d[i] >> 4]; b[n++] = hx[d[i] & 15]; }
+        b[n] = 0; clog(b);
+    }
+    int give = same ? (k == 6 && g_cb_cic) : ec_forward(k, d, prev, had);
+    if (quiet && give) ec_notify(self);
+    return rc;
+}
+static int ec_hook0(void* s, void* m) { return ec_hook(0, s, m); }
+static int ec_hook1(void* s, void* m) { return ec_hook(1, s, m); }
+static int ec_hook2(void* s, void* m) { return ec_hook(2, s, m); }
+static int ec_hook3(void* s, void* m) { return ec_hook(3, s, m); }
+static int ec_hook4(void* s, void* m) { return ec_hook(4, s, m); }
+static int ec_hook5(void* s, void* m) { return ec_hook(5, s, m); }
+static int ec_hook6(void* s, void* m) { return ec_hook(6, s, m); }
+static int ec_hook7(void* s, void* m) { return ec_hook(7, s, m); }
+static int ec_hook8(void* s, void* m) { return ec_hook(8, s, m); }
+static const MsgHandler kEcHooks[EC_N] = {&ec_hook0, &ec_hook1, &ec_hook2, &ec_hook3, &ec_hook4, &ec_hook5, &ec_hook6,
+                                          &ec_hook7, &ec_hook8};
+static void ec_install(void* self) {
+    if (!ec_profile()) return;
+    for (int k = 0; k < EC_N; ++k) {
+        EcHook& h = g_ec[k];
+        if (h.slot) continue;
+        unsigned long* vt = self ? (unsigned long*)dlsym(self, h.vtable) : 0;
+        unsigned long* slot = vt ? vt + 8 : 0;             /* vtable symbol + 32 bytes */
+        unsigned long cur = slot ? *slot : 0;
+        int ok = slot && cur == h.orig;
+        if (ok) { h.have = 0; h.slot = slot; *slot = (unsigned long)kEcHooks[k]; }   /* one aligned store */
+        char b[64]; unsigned n = put_str(b, 0, h.tag); n = put_str(b, n, " hook"); b[n] = 0;
+        clog_val(b, ok ? 1 : (int)cur);
+    }
+}
+static void ec_restore() {
+    for (int k = 0; k < EC_N; ++k) {
+        EcHook& h = g_ec[k];
+        if (!h.slot) continue;
+        if (*h.slot == (unsigned long)kEcHooks[k]) *h.slot = h.orig;
+        h.slot = 0;
+    }
+    if (g_ec_push_down && g_cp_input) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, 0);
+    if (g_cb_select && g_cp_input) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SELECT, 0);
+    if (g_mfl_voice && g_cp_input) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_SIRI, 0);
+    if (g_mfl_tel && g_cp_input) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_CALL_ACCEPT, 0);
+    if (g_cb_tilt) tilt_release("session end");
+    g_ec_push_down = 0; g_cb_select = 0; g_cb_tilt = 0; g_mfl_voice = 0; g_mfl_tel = 0;
+}
 static void keys_install() {
     buttons_load();
     void* self = dlopen(0, 2);
@@ -3958,6 +4202,7 @@ static void keys_install() {
     roller_install(self);
     tuiv_install(self);
     gps_install(self);
+    ec_install(self);
 }
 /* Only gives an entry back if it still holds our hook: what was there before (another plugin's hook, or HmiMain's). */
 static void keys_restore() {
@@ -3976,6 +4221,7 @@ static void keys_restore() {
     tui_key_restore();
     tuiv_restore();
     gps_restore();
+    ec_restore();
 }
 
 /* ======================= auto-open ======================= */
@@ -4167,7 +4413,9 @@ extern "C" const cpl_hmi_ops* cicplay_hmi_bind(const cpl_hmi_host* host) {
     g_host = *host;
     g_app = host->app;
     g_hmi_tid = host->hmi_tid;
-    g_logs = host->logs_on;
+    /* logs.on is also looked at here: CPPlugin reads it at create, which after a reboot with dirty disks (the
+     * installer's) comes before /mnt/hbdebug is mounted, and the whole session then logged nothing. */
+    g_logs = host->logs_on || file_exists(CPL_LOGS_ON);
     if (!g_gps_mtx_ready) g_gps_mtx_ready = (pthread_mutex_init(g_gps_mtx, 0) == 0);
     if (!g_ui_mtx_ready) g_ui_mtx_ready = (pthread_mutex_init(g_ui_mtx, 0) == 0);
     auto_runtime_init();

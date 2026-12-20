@@ -25,7 +25,7 @@ Usage:  python3 cpl/tools/build.py [--out DIR] [--no-blob]    (DIR defaults to c
 Result: DIR/usb/                    copy its contents to the root of a FAT32 USB stick:
           copie_scr.sh              encoded CarPlay installer (cpl/installer/copie_scr.plain.sh)
           CPL/                      CPPlugin.so, libcicplay.so, auxsrc, cicaalive, dspload,
-                                    CPPlugin.xml, CPPlugin.manifest, install.sh, fw/, h264blob*.bin
+                                    CPPlugin.xml, CPPlugin.manifest (+ _0920E), install.sh, fw/, h264blob*.bin
           CPLSET/                   settings from cpl/stick/CPLSET/
           ICONS/                    OEM exit icons from ICONS_DIR
           MFI/                      MFi identity from MFI_DIR (when set; not in the zip)
@@ -508,7 +508,7 @@ def main():
     for name, path in files.items():
         shutil.copyfile(path, pay / name)
         print(f'  {name:14s} {path.stat().st_size:8d} bytes')
-    for name in ('CPPlugin.xml', 'CPPlugin.manifest'):
+    for name in ('CPPlugin.xml', 'CPPlugin.manifest', 'CPPlugin_0920E.manifest'):
         shutil.copyfile(SRC / 'plugin' / name, pay / name)
 
     fw_files = [REALTEK_FW / name for name in REALTEK_FW_FILES]

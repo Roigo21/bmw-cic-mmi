@@ -2079,6 +2079,10 @@ static void bg_tick(void* app, NativeBackend& b, long now) {
     if (g_auto_player.phase != AUTO_PLAYING) { g_show_pending = 0; return; }
     if (ent_lost(now)) {
         clog("another audio source picked in the CIC -> close CarPlay's display and audio");
+        /* The user is in the CIC now, also when a resume was on its way (CPLOGS 29: the release of the long push that
+           brought CarPlay back picked the CIC's radio): the poll thread goes idle, and a long push (0920E) or Connect
+           starts the display again. */
+        g_live_user = 0; g_focus_left = 1;
         g_show_pending = 0; g_auto_player.stop(b, now); return;
     }
     if (!g_disp_hidden) g_show_pending = 0;
@@ -3077,14 +3081,17 @@ static void roller_restore() {
 
 /* ---- CarPlay dark with the car ("Dark mode" page) ---- */
 /* dark_mode.h. The car reports every change of both signals to whoever asked to be told (MOST Notification). HmiMain's
- * vehicle proxy does that for CPxyVehicle::CDippedBeam (at +3564) while one of BMW's apps wants controls.headlights;
+ * vehicle proxy does that for CPxyVehicle::CDippedBeam (at +3564 in 1123B) while one of BMW's apps wants controls.headlights;
  * here both are asked the same way, and the place where a value comes in (vtable entry 8) is wrapped: the phone is told at
  * once. The values are also asked for, every 3 s, until a report has come unasked; then every 30 s, in case the
- * subscription is lost. HmiMain adds the day / night function (C31, at +12812) to its proxy only on some car codings,
+ * subscription is lost. HmiMain adds the day / night function (C31, at +12812 in 1123B) to its proxy only on some car codings,
  * BMW's map (another process) always listens to it: where HmiMain did not, it is added here by HmiMain's own call.
- * Only with a choice other than never, only in the build whose code was read (fingerprints), only on the HMI thread.
- * "Always" needs none of the car's signals: it works in every build. */
-static const DarkCode kDarkCode1123B[] = {
+ * Only with a choice other than never, only in the builds whose code was read (fingerprints), only on the HMI thread.
+ * "Always" needs none of the car's signals: it works in every build.
+ * Each build has its own DarkBuild: the same twelve places (DK_*), 0 where that build has none. */
+enum { DK_PROXY, DK_BEAM_ASK, DK_BEAM_IN, DK_VALID, DK_TELL, DK_DAY_IN, DK_ADD, DK_ADD_SLOT, DK_MAKE, DK_OPEN, DK_SEND, DK_END,
+       DK_U16, DK_N };
+static const DarkCode kDarkCode1123B[DK_N] = {
     {0x08cc6460UL, 0x3a, 0x983eb645u},    /* the vehicle proxy, 0 if there is none */
     {0x08cc794cUL, 0x78, 0x163c6e6cu},    /* CDippedBeam: ask for the value */
     {0x08cc79e4UL, 0xc2, 0xa56a334bu},    /*              a value comes in: u16 at +124, the beam at +128 */
@@ -3097,8 +3104,40 @@ static const DarkCode kDarkCode1123B[] = {
     {0x08d1a3a8UL, 0xc2, 0xa4112d55u},    /*          address, with its operation */
     {0x08d1a490UL, 0xa6, 0xe98ef3e2u},    /*          send */
     {0x0820cac0UL, 0x14, 0xed2848d2u},    /*          end */
+    {0, 0, 0},
 };
-enum { DARK_BEAM = 3564, DARK_DAY = 12812, DARK_DAY_FN = 0xc31, DARK_READ_MS = 1000, DARK_ASK_MS = 3000, DARK_ASK_RARE_MS = 30000,
+/* B0909-500-0920E: the same functions (the proxy, adding a function and vtable entry 5 are byte for byte those of 1123B),
+ * in bigger objects. Its message is made by open (signal, &message, operation) and given away to send (signal, message),
+ * as HmiMain's own asks do (0x089b9684): no make, no end. CDippedBeam has no ask of its own here: a Get (1) with its u16
+ * parameter, the first value its answer carries (+436). */
+static const DarkCode kDarkCode0920E[DK_N] = {
+    {0x089b0804UL, 0x3a, 0x983eb645u},    /* the vehicle proxy (kind 5), 0 if there is none */
+    {0, 0, 0},
+    {0x089b1b68UL, 0xdc, 0xa69269edu},    /* CDippedBeam: a value comes in: u16 at +436, the beam at +440 */
+    {0x089e69f4UL, 0x12, 0x33e87c50u},    /* a value is there: int at +360 */
+    {0x089e6e38UL, 0x128, 0xfaf3d4ebu},   /* ask to be told of changes (vtable entry 15) */
+    {0x089b6f34UL, 0x98, 0xeb464262u},    /* CDayNight_ChangeOver: a value comes in, at +436 */
+    {0x089e6878UL, 0x16, 0x6c3f4727u},    /* add a function to a proxy, through its vtable entry 5: */
+    {0x089e5b34UL, 0x56, 0x7cdc3760u},
+    {0, 0, 0},
+    {0x089e6fc0UL, 0xfa, 0x428b8b0cu},    /* message: open, with its operation */
+    {0x089e70f0UL, 0xaa, 0x609e44c3u},    /*          send */
+    {0, 0, 0},
+    {0x089e9a64UL, 0x5e, 0x390fbb3au},    /*          u16 (message, value, min, max) */
+};
+struct DarkBuild {
+    const char* profile;                                   /* IbaProfile::name */
+    const DarkCode* code;
+    int beam_at, day_at, beam_value, day_value;            /* the signals in the proxy, their values in them */
+    int state_at, conn_at;                                 /* connected: int 2 at +state_at (if any), a pointer at +conn_at */
+};
+static const DarkBuild kDarkBuilds[] = {
+    {"B1107-501-1123B (F10 1107)", kDarkCode1123B, 3564, 12812, 128, 124, 88, 52},
+    {"B0909-500-0920E (Build 84)", kDarkCode0920E, 11356, 39020, 440, 436, -1, 192},
+};
+static const DarkBuild* g_dk = 0;
+static unsigned long dk(int i) { return g_dk->code[i].at; }
+enum { DARK_DAY_FN = 0xc31, DARK_READ_MS = 1000, DARK_ASK_MS = 3000, DARK_ASK_RARE_MS = 30000,
        DARK_ANSWER_MS = 1500, DARK_DAY_WAIT_MS = 6000 };
 typedef int (*DarkIn)(void*, void*);
 struct DarkSignal {
@@ -3110,8 +3149,8 @@ struct DarkSignal {
     long ask;
     char* told;                                            /* the object we asked to be told of */
 };
-static DarkSignal g_dark_s[2] = {{DARK_BEAM, 128, "dark mode: dipped beam (0 off, -1 no value yet)", 0, 0, 0, -2, -1, 0, 0, 0, 0},
-                                 {DARK_DAY, 124, "dark mode: day / night (1 day, 2 night, -1 no value yet)", 0, 0, 0, -2, -1, 0, 0, 0, 0}};
+static DarkSignal g_dark_s[2] = {{0, 0, "dark mode: dipped beam (0 off, -1 no value yet)", 0, 0, 0, -2, -1, 0, 0, 0, 0},
+                                 {0, 0, "dark mode: day / night (1 day, 2 night, -1 no value yet)", 0, 0, 0, -2, -1, 0, 0, 0, 0}};
 static int g_dark_ok = 0, g_dark_why = -1, g_dark = -1, g_dark_mode = DARK_NEVER;
 static int g_dark_told = 0;                                /* this session began with a look the phone can change */
 static int g_dark_day_gone = 0;                            /* no day / night from this car: the beam has to do */
@@ -3140,7 +3179,7 @@ static void dark_decide() {
 }
 static void dark_take(int k, char* sig) {
     DarkSignal& s = g_dark_s[k];
-    int raw = ((int (*)(void*))kDarkCode1123B[3].at)(sig) ? *(int*)(sig + s.value_at) : -1;
+    int raw = ((int (*)(void*))dk(DK_VALID))(sig) ? *(int*)(sig + s.value_at) : -1;
     if (raw == s.raw) return;
     s.raw = raw; clog_val(s.name, raw);
     if ((k ? dark_by_day(raw) : dark_by_beam(raw)) < 0) return;    /* says nothing: the last one stays */
@@ -3162,11 +3201,18 @@ static int dark_in(int k, void* self, void* msg) {
 static int dark_in_beam(void* self, void* msg) { return dark_in(0, self, msg); }
 static int dark_in_day(void* self, void* msg) { return dark_in(1, self, msg); }
 static void dark_ask(int k, char* sig) {
-    if (!k) { ((int (*)(void*, unsigned))kDarkCode1123B[1].at)(sig, 0); return; }
+    if (!k && dk(DK_BEAM_ASK)) { ((int (*)(void*, unsigned))dk(DK_BEAM_ASK))(sig, 0); return; }
+    if (!dk(DK_MAKE)) {                                    /* open makes the message, send takes it */
+        void* m = 0;
+        if (!((int (*)(void*, void**, int))dk(DK_OPEN))(sig, &m, 1) || !m) return;
+        if (!k && !((int (*)(void*, unsigned, unsigned, unsigned))dk(DK_U16))(m, 0, 0, 0xffff)) clog("dark mode: no parameter for the beam's ask");
+        ((int (*)(void*, void*))dk(DK_SEND))(sig, m);
+        return;
+    }
     unsigned long m[16] = {0};                             /* as CDippedBeam's, without its parameter: C31 has none */
-    ((void (*)(void*, int))kDarkCode1123B[8].at)(m, -1);
-    if (((int (*)(void*, void*, int))kDarkCode1123B[9].at)(sig, m, 1)) ((int (*)(void*, void*))kDarkCode1123B[10].at)(sig, m);
-    ((void (*)(void*))kDarkCode1123B[11].at)(m);
+    ((void (*)(void*, int))dk(DK_MAKE))(m, -1);
+    if (((int (*)(void*, void*, int))dk(DK_OPEN))(sig, m, 1)) ((int (*)(void*, void*))dk(DK_SEND))(sig, m);
+    ((void (*)(void*))dk(DK_END))(m);
 }
 /* 1 if the signal is there and is looked after. */
 static int dark_signal(int k, char* p, long now) {
@@ -3174,11 +3220,11 @@ static int dark_signal(int k, char* p, long now) {
     char* sig = p + s.at;
     if (*(unsigned long*)sig != s.vptr) { s.told = 0; return 0; }
     if (k && !*(char**)(sig + 20)) {
-        ((void (*)(void*, void*, unsigned))kDarkCode1123B[6].at)(sig, p, DARK_DAY_FN);
+        ((void (*)(void*, void*, unsigned))dk(DK_ADD))(sig, p, DARK_DAY_FN);
         clog_val("dark mode: day / night added to HmiMain's vehicle proxy", *(char**)(sig + 20) == p);
     }
     if (*(char**)(sig + 20) != p) { s.told = 0; return 0; }
-    if (s.told != sig) { s.told = sig; s.pushed = 0; ((int (*)(void*))kDarkCode1123B[4].at)(sig); }
+    if (s.told != sig) { s.told = sig; s.pushed = 0; ((int (*)(void*))dk(DK_TELL))(sig); }
     dark_take(k, sig);
     if (!s.ask || now - s.ask >= (s.pushed || s.refused ? DARK_ASK_RARE_MS : DARK_ASK_MS)) {
         s.ask = now ? now : 1;
@@ -3189,8 +3235,9 @@ static int dark_signal(int k, char* p, long now) {
 static void dark_tick(long now) {
     if (!g_dark_ok || (g_dark_read && now - g_dark_read < DARK_READ_MS)) return;
     g_dark_read = now ? now : 1;
-    char* p = (char*)((void* (*)(int))kDarkCode1123B[0].at)(0);
-    int why = !p || *(unsigned long*)p != g_dark_vptr ? 1 : *(int*)(p + 88) != 2 || !*(void**)(p + 52) ? 2 : 0;
+    char* p = (char*)((void* (*)(int))dk(DK_PROXY))(0);
+    int why = !p || *(unsigned long*)p != g_dark_vptr ? 1
+            : (g_dk->state_at >= 0 && *(int*)(p + g_dk->state_at) != 2) || !*(void**)(p + g_dk->conn_at) ? 2 : 0;
     if (why) { g_dark_s[0].told = g_dark_s[1].told = 0; g_dark_since = 0; dark_log(why); return; }
     dark_log(dark_signal(0, p, now) ? 0 : 3);
     dark_signal(1, p, now);
@@ -3213,17 +3260,23 @@ static void dark_install(void* self) {
     if (!g_dark_told) { clog("dark mode: never"); return; }
     clog_val("dark mode: chosen (1 with the lights, 2 at night, 3 always)", g_dark_mode);
     dark_decide();                                         /* always: at once, without the car */
-    if (!self || !g_iba_profile || !str_eq(g_iba_profile->name, "B1107-501-1123B (F10 1107)")) { clog("dark mode: the car's signals not read in this HmiMain"); return; }
+    const DarkBuild* b = 0;
+    for (unsigned i = 0; self && g_iba_profile && !b && i < IBA_N(kDarkBuilds); ++i)
+        if (str_eq(g_iba_profile->name, kDarkBuilds[i].profile)) b = &kDarkBuilds[i];
+    if (!b || (g_dk && g_dk != b)) { clog("dark mode: the car's signals not read in this HmiMain"); return; }
+    g_dk = b;
+    g_dark_s[0].at = b->beam_at; g_dark_s[0].value_at = b->beam_value;
+    g_dark_s[1].at = b->day_at; g_dark_s[1].value_at = b->day_value;
     unsigned long* vt = (unsigned long*)dlsym(self, "_ZTV11CPxyVehicle");
     unsigned long* st[2] = {(unsigned long*)dlsym(self, "_ZTVN11CPxyVehicle11CDippedBeamE"),
                             (unsigned long*)dlsym(self, "_ZTVN11CPxyVehicle20CDayNight_ChangeOverE")};
-    static const int in[2] = {2, 5};                       /* kDarkCode1123B: where each one's value comes in */
+    static const int in[2] = {DK_BEAM_IN, DK_DAY_IN};      /* where each one's value comes in */
     static const DarkIn hook[2] = {&dark_in_beam, &dark_in_day};
     int ok = vt && st[0] && st[1];
     for (int k = 0; ok && k < 2; ++k)
-        ok = (g_dark_s[k].slot || st[k][8] == kDarkCode1123B[in[k]].at) && st[k][15] == kDarkCode1123B[4].at && st[k][5] == kDarkCode1123B[7].at;
-    for (unsigned i = 0; ok && i < IBA_N(kDarkCode1123B); ++i)
-        ok = dark_fnv((const unsigned char*)kDarkCode1123B[i].at, kDarkCode1123B[i].bytes) == kDarkCode1123B[i].fnv;
+        ok = (g_dark_s[k].slot || st[k][8] == dk(in[k])) && st[k][15] == dk(DK_TELL) && st[k][5] == dk(DK_ADD_SLOT);
+    for (unsigned i = 0; ok && i < DK_N; ++i)
+        ok = !b->code[i].at || dark_fnv((const unsigned char*)b->code[i].at, b->code[i].bytes) == b->code[i].fnv;
     if (ok) {
         g_dark_vptr = (unsigned long)(vt + 2);
         for (int k = 0; k < 2; ++k) {
@@ -4222,6 +4275,9 @@ static int g_cb_cic = 0;
 static int g_cb_key = 0;                                   /* a key around the knob that went to CarPlay: btn + 1, or */
 #define CB_KEY_BACK 100                                    /* BACK (AP_BUTTON_BACK) */
 static unsigned g_cb_sensor = 0;                           /* the held key's (scluster << 8 | sensor) */
+/* The long push that brought CarPlay back is still down: its release is not the CIC's (CPLOGS 29: it reached the CIC
+   before the picture was back and picked the entry under the cursor, the radio). */
+static int g_cb_resume = 0;
 /* The keys around the knob in CccsPushButton (scluster 0 at + 456, its sensor bit at + 460), as HmiMain 0920E's
    CMainMenuCCSController::onCCSPushButton maps them: 1 MENU, 2 BACK, 4 OPTION, 8 RADIO, 16 CD, 32 NAV, 64 TEL.
    Returns the TerminalUI key (1 MENU, 2 BACK, 3 OPTION, 4 MEDIA, 5 RADIO, 6 TEL, 7 NAV) or 0. */
@@ -4309,10 +4365,18 @@ static int ec_forward(int k, const unsigned char* d, const unsigned char* prev, 
             if (!st) cccs_key_up();
             return 0;
         }
+        if (g_cb_resume) {
+            if (code == 0x1e && !dir) {
+                if (!st) { g_cb_resume = 0; clog("CCCS long push released (kept from the CIC)"); }
+                return 0;
+            }
+            g_cb_resume = 0;
+        }
         if (!shown) {
-            /* CarPlay running but its picture left (a key went to the CIC): a long push brings it back. */
+            /* CarPlay running but its picture left (a key went to the CIC, or another source was picked there): a
+               long push brings it back. */
             if (st == 2 && !dir && code == 0x1e && g_focus_left && g_cp_polling && !g_live_user) {
-                g_focus_left = 0; g_live_user = 1; clog("CCCS long push -> resume CarPlay display");
+                g_focus_left = 0; g_live_user = 1; g_cb_resume = 1; clog("CCCS long push -> resume CarPlay display");
             }
             return 0;
         }
@@ -4374,7 +4438,7 @@ static int ec_hook(int k, void* self, void* msg) {
     int status = msg && *((const unsigned char*)msg + 8) == 12;
     /* CCCS rotary / button and the wheel's voice / telephone keys are CarPlay's alone while it is on screen (or a
        CIC key around the knob is down: ec_forward hands its messages on). */
-    int quiet = status && k >= 5 && (ec_shown() || (k == 6 && (g_cb_cic || g_cb_key)));
+    int quiet = status && k >= 5 && (ec_shown() || (k == 6 && (g_cb_cic || g_cb_key || g_cb_resume)));
     int rc = quiet ? ec_quiet_call(h.orig, self, msg) : ((MsgHandler)h.orig)(self, msg);
     if (!status) return rc;
     const unsigned char* d = (const unsigned char*)self + 436;
@@ -4439,7 +4503,7 @@ static void ec_restore() {
     if (g_mfl_tel && g_cp_input) g_cp_input(CICPLAY_IN_BUTTON, AP_BUTTON_CALL_ACCEPT, 0);
     if (g_cb_tilt) tilt_release("session end");
     if (g_cb_key) cccs_key_up();
-    g_cb_cic = 0;
+    g_cb_cic = 0; g_cb_resume = 0;
     g_ec_push_down = 0; g_cb_select = 0; g_cb_tilt = 0; g_mfl_voice = 0; g_mfl_tel = 0;
 }
 static void keys_install() {

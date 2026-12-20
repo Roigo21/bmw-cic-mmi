@@ -91,18 +91,20 @@ See [`CPLSET/buttons.txt`](stick/CPLSET/buttons.txt) on the USB stick. Defaults:
 - **Steering wheel / center stack**: `mfl_voice` / `ptt` (`siri`), `mfl_tel` (`call`), `mfl_skip` (`skip`), `panel_skip` (`skip`), `mfl_wheel` / `wheel` (F-series steering-wheel scroll wheel turned, one track a flick: `skip` or `stock`; `mfl_wheel_inverted=1` for up = next / down = previous, default `0`), `mfl_wheel_press` / `wheel_press` (its short push, on the release: `play_pause` or any single-button action). While CarPlay audio is the source, the skip keys and the scroll wheel are CarPlay's alone (the car does not react to them, and a long push of the scroll wheel does nothing); on any other source they are the car's. A scroll wheel push set to a non-media action (e.g. `select`) is CarPlay's whenever that action is, like the other steering-wheel buttons.
 - **Actions**: `stock` (pass through to CIC), `home`, `back`, `select` (the knob's push), `cic_home` (leave CarPlay to CIC Main Menu), `maps`, `now_playing`, `phone`, `music`, `siri`, `play_pause`, `play`, `pause`, `next`, `prev`, `call` (answer/end active call even when hidden, else CarPlay Phone), `call_only` (answer/end calls, else stock CIC), `call_accept`, `call_end`, `mute`, and `skip` (`mfl_skip` / `panel_skip` / `mfl_wheel` only).
 
+In `B0909-500-0920E` (no CIC Home there) `option` leaves CarPlay for the CIC's main menu, and a long push of the iDrive knob in the CIC brings CarPlay back, also after another audio source was picked in the CIC.
+
 If `CHmiApplicationManager` cannot be resolved at runtime, `menu` and any `cic_home` binding stay stock CIC so you cannot be stranded without a CIC Main Menu button.
 
 ## Dark mode
 
-**Apple CarPlay > Dark mode** sets when CarPlay is dark. A choice applies at once; only in a session that began with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`, which the installer never touches.
+**Apple CarPlay > Dark mode** sets when CarPlay is dark. A choice applies at once; only in a session that began with "Never" it applies from the next Connect. It is kept in `/mnt/hbdebug/cpl/dark.txt`. The installer changes that file only when the stick carries `CPLSET/dark.txt` with one word: `never`, `lights`, `night` or `always`. That is also a way to choose without opening the page.
 
 - **Never** (default): CarPlay looks as it did without this setting.
 - **With lights on**: while the dipped beam is on, also in daylight when it rains.
 - **At night**: by the car's own day / night signal, which the CIC's map follows when its colours are automatic. A car that does not send it gets "With lights on".
 - **Always**.
 
-"With lights on" and "At night" need the car's signals, read so far in `B1107-501-1123B` only. The line under the choices shows what the car says now.
+"With lights on" and "At night" need the car's signals, read so far in `B1107-501-1123B` and `B0909-500-0920E` (0920E: tested with the dipped beam; that car does not answer the day / night signal, so "At night" follows the lights there). The line under the choices shows what the car says now.
 
 ## Languages
 

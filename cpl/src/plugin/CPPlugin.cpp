@@ -437,6 +437,59 @@ static void capture_hmi_pu() {
     }
 }
 
+/* ---------------- B0909-500-0920E: HmiMain's error trace into plugin.log ---------------- */
+/* HmiMain writes its error trace (0x08a3058c; 0x08a305dc formats into it) to the stream whose pointer is kept at
+ * 0x08c7c85c, through that stream's vtable entry 3 (0x08a30970: nothing without a stream). The plugin page generator says
+ * there why a page was not made ("No rule for %s found.", "PluginApplication did not have any hmiStates ..."), which no
+ * log of ours shows. With logs.on and hmitrace.on an object of ours takes the pointer's place: each line goes to
+ * plugin.log ("hmi: ..."), at most kTrMax, and then to the stream that was there. Data only; put back at cpl_destroy. */
+static const unsigned long kTrPtr = 0x08c7c85cUL;
+static const struct { unsigned long at; unsigned bytes, fnv; } kTrCode[] = {
+    {0x08a3058cUL, 0x3a, 0x91bda7beu},    /* write a line: the text, then "\n" */
+    {0x08a30970UL, 0x1a, 0xbd5026f5u},    /* stream->vtable[3](stream, text) */
+    {0x08a30568UL, 0x1c, 0x33e4c9a1u},    /* the one place that sets the pointer (HmiMain's start) */
+};
+enum { kTrMax = 400 };
+typedef void (*TrWrite)(void*, const char*);
+static void sh_tr_write(void* self, const char* s);
+static unsigned long sh_tr_vt[4] = {0, 0, 0, (unsigned long)&sh_tr_write};
+static unsigned long sh_tr_obj[1] = {(unsigned long)sh_tr_vt};
+static void* volatile sh_tr_old = 0;
+static volatile int sh_tr_n = 0, sh_tr_on = 0;
+static void sh_tr_write(void* self, const char* s) {
+    void* old = sh_tr_old;
+    if (s && s[0] && !(s[0] == '\n' && !s[1]) && sh_tr_n < kTrMax) {
+        char b[200]; unsigned n = sh_put_str(b, 0, "hmi: ");
+        for (unsigned i = 0; s[i] && n < sizeof b - 1; ++i) b[n++] = s[i] == '\n' ? ' ' : s[i];
+        b[n] = 0;
+        if (++sh_tr_n == kTrMax) { sh_clog(b); sh_clog("hmi: (no more lines)"); } else sh_clog(b);
+    }
+    if (old && old != self) (*(TrWrite*)(*(unsigned long*)old + 12))(old, s);
+}
+static unsigned sh_fnv(const unsigned char* p, unsigned n) {
+    unsigned h = 2166136261u;
+    for (unsigned i = 0; i < n; ++i) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+static void hmi_trace_install() {
+    if (!sh_logs || sh_hmi_pu_fn != 0x08a1c9f4UL || !sh_file_exists(CPL_DIR "/hmitrace.on")) return;
+    for (unsigned i = 0; i < sizeof kTrCode / sizeof kTrCode[0]; ++i)
+        if (sh_fnv((const unsigned char*)kTrCode[i].at, kTrCode[i].bytes) != kTrCode[i].fnv) {
+            sh_clog_val("hmi trace: code not recognised at", (int)kTrCode[i].at); return;
+        }
+    void** p = (void**)kTrPtr;
+    sh_tr_old = *p;
+    *p = sh_tr_obj;
+    sh_tr_on = 1;
+    sh_clog_val("hmi trace on, the stream that was there", (int)(unsigned long)sh_tr_old);
+}
+static void hmi_trace_restore() {
+    if (!sh_tr_on) return;
+    void** p = (void**)kTrPtr;
+    if (*p == (void*)sh_tr_obj) *p = sh_tr_old;
+    sh_tr_on = 0;
+}
+
 /* ---------------- iDrive Map / Parcel unpacking -> cpl_hmi ---------------- */
 typedef bmw::Map<unsigned, bmw::Variant> KeyMap;
 typedef bmw::Delegate<bool, const KeyMap&, void, void, void> KeyHandler;
@@ -841,6 +894,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
     unlink(CPL_ROUTE_LOCK);   /* left by an HmiMain that died while CarPlay held the route */
     sh_app = app;
     capture_hmi_pu();
+    hmi_trace_install();
     g_ao_quit = 0;
     sh_spawn(&ao_thread);     /* runs nosvs_apply(), then sleeps CPL_AUTO_DELAY_S */
     return app;
@@ -849,6 +903,7 @@ extern "C" void* cpl_create(bmw::IDispatcher& dispatcher, const char* name,
 extern "C" void cpl_destroy(void* app) {
     if (!app) return;
     g_ao_quit = 1;
+    hmi_trace_restore();
     if (sh_hmi) sh_hmi->destroy();
     sh_app = 0;
     typedef void (*DeletingDestructor)(void*);

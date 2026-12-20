@@ -11,6 +11,7 @@
  *   dspload linked <patched>   exit 0 if the link is active
  *   dspload verify <a> <b>     exit 0 if files are identical
  *   dspload blob <file>        exit 0 if <file> is a valid H.264 blob file (installer)
+ *   dspload has <file> <text>  exit 0 if <file> contains <text> (installer: which HmiMain build)
  *   dspload sysreboot          sync + clean CIC reboot (installer)
  *
  * The link lives in RAM (procnto prefix): a CIC reboot always restores the stock
@@ -596,6 +597,25 @@ static int image_known(const char *path)
     return k < NIMG;
 }
 
+/* has <file> <text>: 0 if the bytes of text are in the file (read in pieces: HmiMain is 13 MB), 1 if not, 2 unreadable. */
+static int file_has(const char *path, const char *text)
+{
+    enum { PIECE = 65536 };
+    size_t k = strlen(text), have = 0, i;
+    unsigned char *b;
+    int fd, n, found = 0;
+    if (!k || k >= PIECE) return 2;
+    if ((fd = open(path, O_RDONLY)) < 0) { printf("HAS open %s failed err=%d\n", path, errno); return 2; }
+    if (!(b = malloc(PIECE + k))) { close(fd); return 2; }
+    while (!found && (n = read(fd, b + have, PIECE)) > 0) {
+        have += (size_t)n;
+        for (i = 0; !found && i + k <= have; i++) found = b[i] == (unsigned char)text[0] && !memcmp(b + i, text, k);
+        if (have >= k - 1) { memmove(b, b + have - (k - 1), k - 1); have = k - 1; }
+    }
+    free(b); close(fd);
+    return found ? 0 : 1;
+}
+
 static int linked(const char *img)
 {
     char b[256]; int n = readlink(ORIG, b, sizeof b - 1);
@@ -612,6 +632,7 @@ int main(int argc, char **argv)
     if (!strcmp(mode, "verify") && argc > 3) return same(argv[2], argv[3]);
     if (!strcmp(mode, "patch") && argc > 2) return patch(argv[2]);
     if (!strcmp(mode, "linked") && argc > 2) return linked(argv[2]);
+    if (!strcmp(mode, "has") && argc > 3) return file_has(argv[2], argv[3]);
     if (!strcmp(mode, "image") && argc > 2) return image_is(argv[2]);
     if (!strcmp(mode, "blob") && argc > 2) {
         struct blob b; rc = blob_load(argv[2], &b);

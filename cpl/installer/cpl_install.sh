@@ -15,16 +15,22 @@
 #         One-shot ones (CPL_ONCE: aecrec.on) are renamed <name>.used on the stick once installed.
 # The AirPlay/lockdown state in /mnt/hbdebug/cpl/state is never touched.
 
-# Switch files the stick sets. logs.on, name.txt, drive.txt and buttons.txt are only ever set from the stick, never
-# removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; without one on the stick the car keeps what it has).
-CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt"
+# Switch files the stick sets. logs.on, name.txt, drive.txt, buttons.txt and dark.txt are only ever set from the stick,
+# never removed (drive.txt: 0 LHD, 1 RHD; buttons.txt: button remappings; dark.txt: never, lights, night or always, the
+# choice of the "Dark mode" page, for a HmiMain without that page; without one on the stick the car keeps what it has).
+CPL_SET_ONLY="logs.on name.txt drive.txt buttons.txt dark.txt"
 # aecrec.all: every call recorded (both voices) while the stick carries it; put on a stick by hand, never by the build.
-CPL_SWITCHES="dra300.push dra300_ms.txt dra300_packs.txt dbglvl.txt delack.on ackevery.txt txsync.on txbatch.on dspflags.txt early.on dump.on procs.on nosvs.on aecrec.all"
+CPL_SWITCHES="dra300.push dra300_ms.txt dra300_packs.txt dbglvl.txt delack.on ackevery.txt txsync.on txbatch.on dspflags.txt early.on dump.on procs.on nosvs.on aecrec.all hmitrace.on"
 [ -f "$USB/CPLSET/switches.list" ] && CPL_SWITCHES="$CPL_SWITCHES $(cat "$USB/CPLSET/switches.list")"
 # One-shot switches: installed from the stick, then renamed <name>.used on it so re-inserting the stick to collect
 # logs neither re-arms it nor removes an unused switch; a stick with neither removes the CIC's copy. aecrec.on records
 # the next call (both voices).
 CPL_ONCE="aecrec.on"
+
+# The stick's copy of CPPlugin.<so|xml|manifest>: the manifest as CMANI says (B0909-500-0920E's own).
+cpl_src() {
+    if [ "$1" = manifest ] && [ -n "$CMANI" ]; then echo "$CMANI"; else echo "$CPAY/CPPlugin.$1"; fi
+}
 
 cpl_switches() {
     for N in $CPL_SET_ONLY; do
@@ -184,8 +190,14 @@ cpl_install() {
     # With logs.on the log folder is made here: CPPlugin.so only makes it when CarPlay starts or Logging is pressed,
     # so without a CarPlay page in the menu (B0909-500-0920E) its log from boot had nowhere to go.
     [ -f "$CDIR/logs.on" ] && { [ -d "$CDIR/logs" ] || mkdir "$CDIR/logs"; } && echo "CPL_LOG_DIR_READY"
+    # B0909-500-0920E: its HmiMain makes the CarPlay page only for a plugin connector id other than 0 ("Application
+    # had no valid id."), which later builds do not ask for: CPPlugin_0920E.manifest (id 16) is CPPlugin.manifest there.
+    CMANI="$CPAY/CPPlugin.manifest"
+    if [ -f "$CPAY/CPPlugin_0920E.manifest" ] && "$V" has /usr/Hmi/bin/HmiMain B0909-500-0920E; then
+        CMANI="$CPAY/CPPlugin_0920E.manifest"; echo "CPL_MANIFEST_0920E (connector id 16)"
+    fi
     CCHG=0
-    for S in so xml manifest; do "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" || CCHG=1; done
+    for S in so xml manifest; do "$V" verify "$CTARGET/CPPlugin.$S" "$(cpl_src $S)" || CCHG=1; done
     if [ "$CCHG" = 1 ]; then
         flush
         mount -uw /mnt/EFS_RO || mount -u -w /dev/fs0p3 /mnt/EFS_RO || {
@@ -210,10 +222,10 @@ cpl_install() {
         rm -f "$CTARGET"/.CPPlugin.*.new
         for S in so xml manifest; do
             [ "$COK" = 1 ] || break
-            "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" && continue
-            if cp "$CPAY/CPPlugin.$S" "$CTARGET/.CPPlugin.$S.new" && "$V" verify "$CTARGET/.CPPlugin.$S.new" "$CPAY/CPPlugin.$S"; then
+            "$V" verify "$CTARGET/CPPlugin.$S" "$(cpl_src $S)" && continue
+            if cp "$(cpl_src $S)" "$CTARGET/.CPPlugin.$S.new" && "$V" verify "$CTARGET/.CPPlugin.$S.new" "$(cpl_src $S)"; then
                 chmod 555 "$CTARGET/.CPPlugin.$S.new"
-                mv -f "$CTARGET/.CPPlugin.$S.new" "$CTARGET/CPPlugin.$S" && "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" || COK=0
+                mv -f "$CTARGET/.CPPlugin.$S.new" "$CTARGET/CPPlugin.$S" && "$V" verify "$CTARGET/CPPlugin.$S" "$(cpl_src $S)" || COK=0
             else
                 # Tight /mnt/EFS_RO NOR flash: remove the old file first so we do not need 2x live space at once,
                 # unless df shows that even then the new one would not fit (no df figure: try anyway).
@@ -222,7 +234,7 @@ cpl_install() {
                     cpl_free_kb "$CTARGET"
                     cpl_size_kb "$CTARGET/CPPlugin.$S"
                     OLDKB=$SZKB
-                    cpl_size_kb "$CPAY/CPPlugin.$S"
+                    cpl_size_kb "$(cpl_src $S)"
                     if [ -n "$FREEKB" ] && [ -n "$OLDKB" ] && [ -n "$SZKB" ] && [ $((FREEKB + OLDKB)) -lt "$SZKB" ]; then
                         echo "CPL_PLUGIN_NO_SPACE CPPlugin.$S (needs $SZKB KB, $FREEKB KB free + $OLDKB KB of the old file; old file kept)"
                         COK=0
@@ -231,7 +243,7 @@ cpl_install() {
                         rm -f "$CTARGET/CPPlugin.$S"
                         CGONE=1
                         flush
-                        cp "$CPAY/CPPlugin.$S" "$CTARGET/CPPlugin.$S" && chmod 555 "$CTARGET/CPPlugin.$S" && "$V" verify "$CTARGET/CPPlugin.$S" "$CPAY/CPPlugin.$S" || COK=0
+                        cp "$(cpl_src $S)" "$CTARGET/CPPlugin.$S" && chmod 555 "$CTARGET/CPPlugin.$S" && "$V" verify "$CTARGET/CPPlugin.$S" "$(cpl_src $S)" || COK=0
                     fi
                 else
                     COK=0
@@ -276,7 +288,7 @@ cpl_install() {
             echo "CPL_ALT_DIR_FAIL $ALT"
             continue
         }
-        for S in xml manifest; do inst "$CPAY/CPPlugin.$S" "$ALT/CPL/CPPlugin.$S" 644; done
+        for S in xml manifest; do inst "$(cpl_src $S)" "$ALT/CPL/CPPlugin.$S" 644; done
     done
     ls -l "$CTARGET" "$CDIR"
     return 0

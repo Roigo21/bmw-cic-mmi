@@ -1048,7 +1048,7 @@ static int menu_find_layer() {
     }
     return -1;
 }
-/* ---------------- camera guard (B1107, B1009) ----------------
+/* ---------------- camera guard (B1107, B1009, B1003, B0909) ----------------
  * HmiMain's camera views and PDC would stay under our list {CPL_L1_CID_NONE}, and on B1107 leaving reverse lands on
  * page 20 (Connect) instead of page 410 unless CarPlay tracks the view and reopens page 410 afterwards.
  * Always on for builds in kCamBuilds. While the active application is 11..13 (parking /
@@ -1084,6 +1084,12 @@ static CamBuild kCamBuilds[] = {
     /* B1003-500-0947B: commit is COSQNXGFLayerMgr slot 17 there (lm_slot); no TUI service to hook: its TUI page
      * (CAbstractTerminalUI) builds source 9 itself when shown, so counter26 counts only with a hook, as on B1009 */
     {"B1003-500-0947B (Build 51)", 0x08dc6f08UL, 0x08d005bcUL, 0x088a87e8UL, 0x4f222fe6UL, 0x88015041UL, 0x088ad380UL, 0x088a7920UL, 1},
+    /* B0909-500-0920E: the application manager is getInstance's (0x08707dd4) local static, built by 0x08707cbc (+60
+     * active application, slot 8 0x087081c0 returns it); CMacroKeysController::onPDCStatus (0x081d1cec) activates
+     * application 11 for PDC, onNightVisionStatus 13. commit is COSQNXGFLayerMgr slot 17 (lm_slot), COSQNXGFDraw
+     * slot 11 ends a draw in progress (returns 1) and slot 9 begins one (gf_draw_begin), as in the later builds.
+     * No TUI video hook for this build: the layer 26 counter is left out, as on B1003. */
+    {"B0909-500-0920E (Build 84)", 0x08d01000UL, 0x08c419f8UL, 0x0882ef50UL, 0x4f222fe6UL, 0x88015041UL, 0x08831124UL, 0x0882e0a8UL, 1},
 };
 static const CamBuild* g_cam_b = 0;   /* checked: the guard works */
 /* g_cam: above, with the display's state */

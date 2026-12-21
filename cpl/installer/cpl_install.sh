@@ -193,7 +193,10 @@ cpl_install() {
     # B0909-500-0920E: its HmiMain makes the CarPlay page only for a plugin connector id other than 0 ("Application
     # had no valid id."), which later builds do not ask for: CPPlugin_0920E.manifest (id 16) is CPPlugin.manifest there.
     CMANI="$CPAY/CPPlugin.manifest"
-    if [ -f "$CPAY/CPPlugin_0920E.manifest" ] && "$V" has /usr/Hmi/bin/HmiMain B0909-500-0920E; then
+    # In the test car /usr/Hmi/bin/HmiMain does not open from here (ENOENT): then the version string is read where that
+    # build keeps it (data at 0x08c7c9b8) from the running processes.
+    if [ -f "$CPAY/CPPlugin_0920E.manifest" ] && { "$V" has /usr/Hmi/bin/HmiMain B0909-500-0920E ||
+         "$V" hasmem 0x08c7c9b8 "CIC_L6_Release B0909-500-0920E Build 84"; }; then
         CMANI="$CPAY/CPPlugin_0920E.manifest"; echo "CPL_MANIFEST_0920E (connector id 16)"
     fi
     CCHG=0

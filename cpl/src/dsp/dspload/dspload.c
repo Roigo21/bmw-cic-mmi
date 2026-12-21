@@ -12,6 +12,7 @@
  *   dspload verify <a> <b>     exit 0 if files are identical
  *   dspload blob <file>        exit 0 if <file> is a valid H.264 blob file (installer)
  *   dspload has <file> <text>  exit 0 if <file> contains <text> (installer: which HmiMain build)
+ *   dspload hasmem <addr> <text>  exit 0 if a running process holds <text> at <addr> (HmiMain without a file)
  *   dspload sysreboot          sync + clean CIC reboot (installer)
  *
  * The link lives in RAM (procnto prefix): a CIC reboot always restores the stock
@@ -94,6 +95,7 @@
 #include <unistd.h>
 #include <devctl.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #include <sys/pathmgr.h>
 #include <sys/sysmgr.h>
 #include "aap_paths.h"
@@ -616,6 +618,35 @@ static int file_has(const char *path, const char *text)
     return found ? 0 : 1;
 }
 
+/* hasmem <address> <text>: 0 if a running process holds the bytes of text at that address (read through
+ * /proc/<pid>/as), 1 if none does, 2 on bad arguments. For an HmiMain whose file cannot be read: in the test car with
+ * B0909-500-0920E the installer's open of /usr/Hmi/bin/HmiMain fails (ENOENT) although it runs. */
+static int mem_has(const char *addr, const char *text)
+{
+    char path[48], b[128];
+    size_t k = strlen(text);
+    unsigned long va = strtoul(addr, NULL, 0);
+    struct dirent *d;
+    DIR *dir;
+    int fd, found = 0;
+    if (!k || k > sizeof b || !va) return 2;
+    if (!(dir = opendir("/proc"))) { printf("HASMEM opendir /proc failed err=%d\n", errno); return 2; }
+    while (!found && (d = readdir(dir))) {
+        const char *p = d->d_name;
+        if (*p < '1' || *p > '9' || strlen(p) > 16) continue;
+        for (; *p >= '0' && *p <= '9'; p++) ;
+        if (*p) continue;
+        snprintf(path, sizeof path, "/proc/%s/as", d->d_name);
+        if ((fd = open(path, O_RDONLY)) < 0) continue;
+        if (lseek(fd, (off_t)va, SEEK_SET) == (off_t)va && read(fd, b, k) == (int)k && !memcmp(b, text, k)) {
+            found = 1; printf("HASMEM pid %s at 0x%lx\n", d->d_name, va);
+        }
+        close(fd);
+    }
+    closedir(dir);
+    return found ? 0 : 1;
+}
+
 static int linked(const char *img)
 {
     char b[256]; int n = readlink(ORIG, b, sizeof b - 1);
@@ -633,6 +664,7 @@ int main(int argc, char **argv)
     if (!strcmp(mode, "patch") && argc > 2) return patch(argv[2]);
     if (!strcmp(mode, "linked") && argc > 2) return linked(argv[2]);
     if (!strcmp(mode, "has") && argc > 3) return file_has(argv[2], argv[3]);
+    if (!strcmp(mode, "hasmem") && argc > 3) return mem_has(argv[2], argv[3]);
     if (!strcmp(mode, "image") && argc > 2) return image_is(argv[2]);
     if (!strcmp(mode, "blob") && argc > 2) {
         struct blob b; rc = blob_load(argv[2], &b);
